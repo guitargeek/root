@@ -131,6 +131,20 @@ void fillVariableGroups(RooAbsArg const &arg, VariableGroups &out)
       for (RooAbsArg *component : constraintSum->list()) {
          fillVariableGroups(*component, out);
       }
+      // The hardcoded constraint terms are not in list(). Each of them is one
+      // additive term that depends on its parameter and observable.
+      auto registerHardcodedTerms = [&](RooArgList const &params, RooArgList const &observables) {
+         for (std::size_t i = 0; i < params.size(); ++i) {
+            RooArgList leafList;
+            for (RooAbsArg const *server : {&params[i], &observables[i]}) {
+               server->treeNodeServerList(&leafList, nullptr, /*branches*/ false, /*leaves*/ true, /*valueOnly*/ false,
+                                          /*recurseFundamental*/ true);
+            }
+            out.registerTerm(leafList);
+         }
+      };
+      registerHardcodedTerms(constraintSum->gaussianParams(), constraintSum->gaussianObs());
+      registerHardcodedTerms(constraintSum->poissonParams(), constraintSum->poissonObs());
       return;
    }
    if (auto wrapper = dynamic_cast<RooFit::Experimental::RooEvaluatorWrapper const *>(&arg)) {
