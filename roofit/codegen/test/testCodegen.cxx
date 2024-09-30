@@ -62,7 +62,7 @@ std::string normalized(std::string const &code)
 /// Generate the code for `arg` as a standalone function of `params`, compile
 /// it with the interpreter like RooFuncWrapper does, and return a pointer to
 /// it. The signature is the one that CodegenContext::buildFunction() emits.
-using CodegenFunc = double (*)(double *params, double const *obs, double const *xlArr);
+using CodegenFunc = double (*)(double *params, double const *obs, double const *xlArr, int const *xlIntArr);
 
 CodegenFunc compileFunction(RooAbsArg &arg, RooArgList const &params, std::string *code = nullptr)
 {
@@ -161,7 +161,7 @@ TEST(RooFitCodegen, LognormalParametrizations)
       ASSERT_NE(func, nullptr) << "useStandardParametrization = " << useStandardParametrization;
 
       double paramVals[] = {x.getVal(), m0.getVal(), k.getVal()};
-      EXPECT_DOUBLE_EQ(func(paramVals, nullptr, nullptr), pdf.getVal())
+      EXPECT_DOUBLE_EQ(func(paramVals, nullptr, nullptr, nullptr), pdf.getVal())
          << "useStandardParametrization = " << useStandardParametrization;
    }
 }
@@ -190,7 +190,7 @@ TEST(RooFitCodegen, ManyConstraints)
    CodegenFunc func = compileFunction(sum, theta, &code);
    ASSERT_NE(func, nullptr);
    double paramVals[] = {theta.getVal()};
-   EXPECT_NEAR(func(paramVals, nullptr, nullptr), ref, 1e-12 * ref);
+   EXPECT_NEAR(func(paramVals, nullptr, nullptr, nullptr), ref, 1e-12 * ref);
 
    std::stringstream statements{code};
    std::ptrdiff_t maxOperators = 0;
