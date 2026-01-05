@@ -50,6 +50,7 @@ class RooMultiPdf;
 class RooMultiVarGaussian;
 class RooONNXFunc;
 class RooParamHistFunc;
+class RooParametricStepFunction;
 class RooPoisson;
 class RooPolyVar;
 class RooPolynomial;
@@ -82,9 +83,6 @@ namespace Experimental {
 
 class CodegenContext;
 
-void codegenImpl(RooFit::Detail::RooFixedProdPdf &arg, CodegenContext &ctx);
-void codegenImpl(RooFit::Detail::RooNLLVarNew &arg, CodegenContext &ctx);
-void codegenImpl(RooFit::Detail::RooNormalizedPdf &arg, CodegenContext &ctx);
 void codegenImpl(ParamHistFunc &arg, CodegenContext &ctx);
 void codegenImpl(PiecewiseInterpolation &arg, CodegenContext &ctx);
 void codegenImpl(RooAbsArg &arg, CodegenContext &ctx);
@@ -92,8 +90,8 @@ void codegenImpl(RooAddPdf &arg, CodegenContext &ctx);
 void codegenImpl(RooAddition &arg, CodegenContext &ctx);
 void codegenImpl(RooBernstein &arg, CodegenContext &ctx);
 void codegenImpl(RooBifurGauss &arg, CodegenContext &ctx);
-void codegenImpl(RooCategory &arg, CodegenContext &ctx);
 void codegenImpl(RooCBShape &arg, CodegenContext &ctx);
+void codegenImpl(RooCategory &arg, CodegenContext &ctx);
 void codegenImpl(RooChebychev &arg, CodegenContext &ctx);
 void codegenImpl(RooConstVar &arg, CodegenContext &ctx);
 void codegenImpl(RooConstraintSum &arg, CodegenContext &ctx);
@@ -101,6 +99,9 @@ void codegenImpl(RooEffProd &arg, CodegenContext &ctx);
 void codegenImpl(RooEfficiency &arg, CodegenContext &ctx);
 void codegenImpl(RooExponential &arg, CodegenContext &ctx);
 void codegenImpl(RooExtendPdf &arg, CodegenContext &ctx);
+void codegenImpl(RooFit::Detail::RooFixedProdPdf &arg, CodegenContext &ctx);
+void codegenImpl(RooFit::Detail::RooNLLVarNew &arg, CodegenContext &ctx);
+void codegenImpl(RooFit::Detail::RooNormalizedPdf &arg, CodegenContext &ctx);
 void codegenImpl(RooFormulaVar &arg, CodegenContext &ctx);
 void codegenImpl(RooFunctor1DBinding &arg, CodegenContext &ctx);
 void codegenImpl(RooFunctor1DPdfBinding &arg, CodegenContext &ctx);
@@ -130,6 +131,7 @@ void codegenImpl(RooParamHistFunc &arg, CodegenContext &ctx);
 #else
 #pragma GCC diagnostic pop
 #endif
+void codegenImpl(RooParametricStepFunction &arg, CodegenContext &ctx);
 void codegenImpl(RooPoisson &arg, CodegenContext &ctx);
 void codegenImpl(RooPolyVar &arg, CodegenContext &ctx);
 void codegenImpl(RooPolynomial &arg, CodegenContext &ctx);

@@ -44,6 +44,7 @@
 #include <RooMultiVarGaussian.h>
 #include <RooONNXFunc.h>
 #include <RooParamHistFunc.h>
+#include <RooParametricStepFunction.h>
 #include <RooPoisson.h>
 #include <RooPolyVar.h>
 #include <RooPolynomial.h>
@@ -775,6 +776,10 @@ void codegenImpl(RooParamHistFunc &arg, CodegenContext &ctx)
 #else
 #pragma GCC diagnostic pop
 #endif
+
+void codegenImpl(RooParametricStepFunction &arg, CodegenContext &ctx)
+{
+}
 
 void codegenImpl(RooPoisson &arg, CodegenContext &ctx)
 {
