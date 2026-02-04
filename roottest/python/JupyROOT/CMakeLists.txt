@@ -22,7 +22,7 @@ foreach(pyfile ${pyfiles})
   get_filename_component(SHORTPYFILE ${pyfile} NAME_WE)
   if (NOT ${SHORTPYFILE} STREQUAL "__init__")
     ROOTTEST_ADD_TEST(${SHORTPYFILE}_doctest
-                      COMMAND ${Python3_EXECUTABLE} ${DOCTEST_LAUNCHER} ${MODULES_LOCATION}/${SHORTPYFILE}.py
+                      COMMAND ${Python3_EXECUTABLE_DEV} ${DOCTEST_LAUNCHER} ${MODULES_LOCATION}/${SHORTPYFILE}.py
                       PYTHON_DEPS IPython)
   endif()
 endforeach()
@@ -32,7 +32,7 @@ foreach(NOTEBOOK ${NOTEBOOKS})
   get_filename_component(NOTEBOOKBASE ${NOTEBOOK} NAME_WE)
   ROOTTEST_ADD_TEST(${NOTEBOOKBASE}_notebook
                     COPY_TO_BUILDDIR ${NOTEBOOK}
-                    COMMAND ${Python3_EXECUTABLE} ${NBDIFFUTIL} ${NOTEBOOK}
+                    COMMAND ${Python3_EXECUTABLE_DEV} ${NBDIFFUTIL} ${NOTEBOOK}
                     RUN_SERIAL
                     PYTHON_DEPS jupyter)
 endforeach()
@@ -43,7 +43,7 @@ if(imt)
   get_filename_component(NOTEBOOKBASE ${IMT_NB} NAME_WE)
   ROOTTEST_ADD_TEST(${NOTEBOOKBASE}_notebook
                     COPY_TO_BUILDDIR ${IMT_NB}
-                    COMMAND ${Python3_EXECUTABLE} ${NBDIFFUTIL} ${IMT_NB} "OFF"
+                    COMMAND ${Python3_EXECUTABLE_DEV} ${NBDIFFUTIL} ${IMT_NB} "OFF"
                     RUN_SERIAL
                     PYTHON_DEPS jupyter)
 endif()
