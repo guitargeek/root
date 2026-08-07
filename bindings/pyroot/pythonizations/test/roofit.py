@@ -695,7 +695,7 @@ class TestRooGlobalFunc(unittest.TestCase):
         Inspired by the reproducer code in GitHub issue #11469.
         """
         x = ROOT.RooRealVar("x", "", 0, 1)
-        g = ROOT.RooGaussian("g", "", x, ROOT.RooFit.RooConst(0.5), ROOT.RooFit.RooConst(0.2))
+        g = ROOT.RooGaussian("g", "", x, 0.5, 0.2)
 
         n_events = 1000
 
