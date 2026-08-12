@@ -538,10 +538,14 @@ void func_1_grad(double const * /*x*/, double *grad_out)
    grad_out[0] = 1;
    grad_out[1] = -1;
 }
+void func_1_hess(double const * /*x*/, double *hess_out)
+{
+   std::fill(hess_out, hess_out + 4, 0.0);
+}
 
 auto &functor_1()
 {
-   static ROOT::Math::GradFunctor functor{func_1, 2, func_1_grad};
+   static ROOT::Math::GradFunctor functor{func_1, 2, func_1_grad, func_1_hess};
    return functor;
 }
 
@@ -565,9 +569,35 @@ void func_gaussian_grad(double const *x, double *grad_out)
    grad_out[2] = f * arg * arg * inv_sig2 / sig;
 }
 
+void func_gaussian_hess(double const *x, double *hess_out)
+{
+   const double arg = x[0] - x[1];
+   const double sig = x[2];
+
+   const double invSig2 = 1.0 / (sig * sig);
+   const double t = arg * arg * invSig2;
+   const double f = std::exp(-0.5 * t);
+
+   const double h00 = f * (t - 1.0) * invSig2;
+   const double h02 = f * arg * (2.0 - t) * invSig2 / sig;
+   const double h22 = f * t * (t - 3.0) * invSig2;
+
+   // The function is invariant under exchanging x[0] - x[1] with x[1] - x[0],
+   // so the Hessian rows/columns for x[0] and x[1] only differ in sign.
+   hess_out[0] = h00;
+   hess_out[1] = -h00;
+   hess_out[2] = h02;
+   hess_out[3] = -h00;
+   hess_out[4] = h00;
+   hess_out[5] = -h02;
+   hess_out[6] = h02;
+   hess_out[7] = -h02;
+   hess_out[8] = h22;
+}
+
 auto &functor_gaussian()
 {
-   static ROOT::Math::GradFunctor functor{func_gaussian, 3, func_gaussian_grad};
+   static ROOT::Math::GradFunctor functor{func_gaussian, 3, func_gaussian_grad, func_gaussian_hess};
    return functor;
 }
 
@@ -579,10 +609,14 @@ double func_1_1D_diff(double /*x*/)
 {
    return 1.;
 }
+double func_1_1D_diff2(double /*x*/)
+{
+   return 0.;
+}
 
 auto &functor_1_1D()
 {
-   static ROOT::Math::GradFunctor1D functor{func_1_1D, func_1_1D_diff};
+   static ROOT::Math::GradFunctor1D functor{func_1_1D, func_1_1D_diff, func_1_1D_diff2};
    return functor;
 }
 
@@ -628,8 +662,7 @@ FactoryTestParams param13{"RooFunctor",
                           },
                           1e-3,
                           /*randomizeParameters=*/true,
-                          /*hesseTolerance=*/1e-2,
-                          /*enableHessian=*/false};
+                          /*hesseTolerance=*/1e-2};
 
 FactoryTestParams makeTestParams(const char *name, std::vector<std::string> const &expressions,
                                  double fitResultTolerance, bool randomizeParameters = true,
