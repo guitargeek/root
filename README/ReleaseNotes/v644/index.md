@@ -116,6 +116,18 @@ The section names lost their `master:` and `worker:` prefixes, since every
 process is its own track in the trace, and the task sections include the job
 ID, as in `eval_task:<job>:<task>`.
 
+### Automated creation of simplified models for toy studies
+
+The new `RooFitResult::createChi2Pdf()` method builds a multivariate-Gaussian "chi-square" model from a fit result,
+in which the measured parameters are replaced by externally provided prediction functions.
+This automates a common workflow for validating results with toys when the full model is too expensive,
+for example in EFT analyses: fit the full model with one unconstrained yield parameter per bin,
+and then approximate the likelihood by a chi-square model in which the yields are expressed by a cheap
+parameterization with few degrees of freedom (such as yields that are quadratic in the EFT couplings).
+The companion method `RooFitResult::createChi2DataSet()` provides the corresponding single-entry dataset
+with the measured parameter values. See the new `rf620_simplified_toys` tutorial for a complete example.
+This addresses [GitHub issue #20560](https://github.com/root-project/root/issues/20560).
+
 ## Graphics and GUI
 
 ### REve
