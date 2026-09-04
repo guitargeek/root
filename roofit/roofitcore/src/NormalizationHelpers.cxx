@@ -127,9 +127,8 @@ void RooFit::Detail::CompileContext::redirectToCompiledServers(RooAbsArg &topNod
                               /*recurseNonDerived=*/false);
    for (RooAbsArg *node : nodes) {
       // Original nodes can also be reachable from the compiled graph, e.g. the
-      // integrand of an integral that RooProjectedPdf::compileForNormSet()
-      // created from the original pdf. They must not be redirected: their
-      // servers would be replaced by compiled clones that die with the
+      // pdf templates of a RooMomentMorphFuncND. They must not be redirected:
+      // their servers would be replaced by compiled clones that die with the
       // computation graph, silently corrupting the users' original model.
       if (isMarkedAsCompiled(*node)) {
          node->redirectServers(_replacements);
