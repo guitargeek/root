@@ -1096,3 +1096,99 @@ TEST(RooAddPdf, ConditionalCompiledGraph)
       }
    }
 }
+
+/// A raw integral (no normalization set for the integrand) integrates the
+/// unnormalized function, also in a compiled computation graph. Here, the
+/// integrand of an integral in a yield got normalized over the fit observable
+/// that it doesn't depend on, which made the compiled integral a constant.
+TEST(RooAddPdf, RawIntegralInCoefficient)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0, 10};
+   RooArgSet nsetX{x};
+
+   RooRealVar mean{"mean", "", 5.0};
+   RooRealVar sigma{"sigma", "", 1.0};
+   RooGaussian sig{"sig", "", x, mean, sigma};
+   RooRealVar cx{"cx", "", -0.2};
+   RooExponential bkg{"bkg", "", x, cx};
+
+   // The signal yield is proportional to the integral of an unnormalized
+   // function of another variable: exp(slope * u) from 0 to 5.
+   RooRealVar u{"u", "u", 0, 5};
+   RooRealVar slope{"slope", "", -0.5, -2.0, 0.0};
+   RooExponential shapeU{"shapeU", "", u, slope};
+   std::unique_ptr<RooAbsReal> shapeInt{shapeU.createIntegral(u)};
+   RooRealVar scale{"scale", "", 100.};
+   RooProduct nsig{"nsig", "", {scale, *shapeInt}};
+   RooRealVar nbkg{"nbkg", "", 700., 0., 100000.};
+
+   RooAddPdf model{"model", "", {sig, bkg}, {nsig, nbkg}};
+
+   RooRandom::randomGenerator()->SetSeed(42);
+   std::unique_ptr<RooAbsData> data{model.generate(nsetX, 500)};
+
+   std::unique_ptr<RooAbsReal> nll{model.createNLL(*data, RooFit::Extended(true), RooFit::EvalBackend::Cpu())};
+
+   for (double slopeVal : {-0.5, -1.5}) {
+      slope.setVal(slopeVal);
+
+      // Reference value, computed event by event with the plain RooFit interfaces
+      double ref = 0.0;
+      for (int i = 0; i < data->numEntries(); ++i) {
+         x.setVal(data->get(i)->getRealValue("x"));
+         ref -= std::log(model.getVal(nsetX));
+      }
+      const double nExpected = nsig.getVal() + nbkg.getVal();
+      ref += nExpected - data->sumEntries() * std::log(nExpected);
+
+      EXPECT_NEAR(nll->getVal(), ref, 1e-8 * std::abs(ref)) << "slope " << slopeVal;
+   }
+}
+
+/// The expected number of events of an extended RooRealSumPdf is a raw
+/// integral over the pdf itself. Compiling this integral must not change how
+/// the same pdf is normalized as a component of a RooAddPdf.
+TEST(RooAddPdf, ExtendedRealSumPdfComponents)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0, 10};
+   RooArgSet nsetX{x};
+
+   RooRealVar mean{"mean", "", 5.0, 0.0, 10.0};
+   RooRealVar sigma{"sigma", "", 1.0};
+   RooGaussian gx{"gx", "", x, mean, sigma};
+   RooRealVar cx{"cx", "", -0.2};
+   RooExponential ex{"ex", "", x, cx};
+
+   // The functions are not normalized, so the expected number of events are
+   // not the coefficients, but the integrals of the functions times these.
+   RooRealVar c1{"c1", "", 120.};
+   RooRealVar c2{"c2", "", 160.};
+   RooRealSumPdf ssig{"ssig", "", gx, RooArgList{c1}, true};
+   RooRealSumPdf sbkg{"sbkg", "", ex, RooArgList{c2}, true};
+
+   RooAddPdf model{"model", "", {ssig, sbkg}};
+
+   RooRandom::randomGenerator()->SetSeed(42);
+   std::unique_ptr<RooAbsData> data{model.generate(nsetX, 500)};
+
+   std::unique_ptr<RooAbsReal> nll{model.createNLL(*data, RooFit::Extended(true), RooFit::EvalBackend::Cpu())};
+
+   for (double meanVal : {5.0, 4.0}) {
+      mean.setVal(meanVal);
+
+      // Reference value, computed event by event with the plain RooFit interfaces
+      double ref = 0.0;
+      for (int i = 0; i < data->numEntries(); ++i) {
+         x.setVal(data->get(i)->getRealValue("x"));
+         ref -= std::log(model.getVal(nsetX));
+      }
+      const double nExpected = model.expectedEvents(&nsetX);
+      ref += nExpected - data->sumEntries() * std::log(nExpected);
+
+      EXPECT_NEAR(nll->getVal(), ref, 1e-6 * std::abs(ref)) << "mean " << meanVal;
+   }
+}

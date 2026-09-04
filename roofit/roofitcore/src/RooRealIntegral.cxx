@@ -35,6 +35,7 @@ integration is performed in the various implementations of the RooAbsIntegrator 
 #include <RooConstVar.h>
 #include <RooDouble.h>
 #include <RooExpensiveObjectCache.h>
+#include <RooFit/Detail/RooNormalizedPdf.h>
 #include <RooInvTransform.h>
 #include <RooMsgService.h>
 #include <RooNameReg.h>
@@ -1129,7 +1130,24 @@ RooRealIntegral::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::Com
       _function->getObservables(_funcNormSet.get(), funcNormSet);
       return RooAbsReal::compileForNormSet(funcNormSet, ctx);
    }
-   return RooAbsReal::compileForNormSet(normSet, ctx);
+
+   std::unique_ptr<RooAbsArg> newArg = RooAbsReal::compileForNormSet(normSet, ctx);
+
+   // A raw integral integrates the unnormalized function, but a pdf got
+   // normalized over the client's normalization set like any other node:
+   // integrate the pdf that the normalized one wraps. Compiling the integrand
+   // with an empty normalization set instead would not work, because the
+   // compile context keeps a single compiled version of each node, and the
+   // integrand can also be a normalized pdf in the same graph (e.g. for the
+   // expected events of a RooRealSumPdf, a raw integral over the pdf itself).
+   auto &integral = static_cast<RooRealIntegral &>(*newArg);
+   if (auto *normalized = dynamic_cast<RooFit::Detail::RooNormalizedPdf *>(integral._function.absArg())) {
+      std::unordered_map<RooAbsArg *, RooAbsArg *> unwrapped;
+      unwrapped[normalized] = const_cast<RooAbsPdf *>(&normalized->pdf());
+      integral.redirectServers(unwrapped);
+   }
+
+   return newArg;
 }
 
 /// Sort numeric integration variables in summation and integration lists.
