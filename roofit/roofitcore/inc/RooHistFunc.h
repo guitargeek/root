@@ -18,6 +18,7 @@
 
 #include "RooAbsReal.h"
 #include "RooRealProxy.h"
+#include "RooListProxy.h"
 #include "RooSetProxy.h"
 #include "RooDataHist.h"
 
@@ -95,6 +96,13 @@ public:
 
   RooArgSet const &variables() const { return _depList; }
 
+  std::unique_ptr<RooAbsArg> compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const override;
+
+  /// Returns true if a shared external bin index node is attached (internal use in compiled computation graphs).
+  bool hasExternalBinIndex() const { return !_externalBinIndex.empty(); }
+  /// The shared external node representing the bin index (internal use in compiled computation graphs).
+  RooAbsReal const &externalBinIndex() const { return static_cast<RooAbsReal const &>(_externalBinIndex[0]); }
+
 protected:
 
   bool importWorkspaceHook(RooWorkspace& ws) override ;
@@ -113,6 +121,7 @@ protected:
   Int_t _intOrder = 0;                         ///< Interpolation order
   bool _cdfBoundaries = false;                 ///< Use boundary conditions for CDFs.
   mutable double _totVolume = 0.0;             ///<! Total volume of space (product of ranges of observables)
+  RooListProxy _externalBinIndex{"externalBinIndex", "External bin index for compiled computation graphs", this}; ///< Optional shared bin index node (internal use in compiled computation graphs)
 
 private:
   inline void initializeOwnedDataHist(std::unique_ptr<RooDataHist> &&dataHist)
@@ -120,7 +129,7 @@ private:
      _ownedDataHist = std::move(dataHist);
   }
 
-  ClassDefOverride(RooHistFunc,2) // Histogram based function
+  ClassDefOverride(RooHistFunc,3) // Histogram based function
 };
 
 #endif
