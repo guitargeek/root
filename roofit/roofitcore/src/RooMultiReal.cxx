@@ -54,9 +54,8 @@ void RooMultiReal::getParametersHook(const RooArgSet *nset, RooArgSet *list, boo
       if (!nset || !absReal->dependsOn(*nset)) {
          list->add(*absReal);
       }
-      return;
+   } else {
+      absReal->getParameters(nset, *list, stripDisconnected);
    }
-
-   absReal->getParameters(nset, *list, stripDisconnected);
    list->add(*_index);
 }

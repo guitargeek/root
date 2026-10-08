@@ -310,6 +310,7 @@ TEST(RooMultiReal, EvaluateAndParameterAccess_Hook)
    multiReal.getParameters(&observables, params, true);
    EXPECT_TRUE(params.find("model1") != nullptr);
    EXPECT_TRUE(params.find("model2") == nullptr);
+   EXPECT_TRUE(params.find("index") != nullptr);
 
    indx.setIndex(1);
    multiReal.getParameters(&observables, params, true);
