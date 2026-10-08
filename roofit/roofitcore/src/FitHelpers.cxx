@@ -798,6 +798,7 @@ std::unique_ptr<RooAbsReal> createNLL(RooAbsPdf &pdf, RooAbsData &data, const Ro
    pc.defineSet("extCons", "ExternalConstraints", 0, nullptr);
    pc.defineInt("EvalBackend", "EvalBackend", 0, static_cast<int>(RooFit::EvalBackend::defaultValue()));
    pc.defineDouble("IntegrateBins", "IntegrateBins", 0, -1.);
+   pc.defineDouble("paramCountPenalty", "ParameterCountPenalty", 0, 0.);
    pc.defineMutex("Range", "RangeWithName");
    pc.defineMutex("GlobalObservables", "GlobalObservablesTag");
    pc.defineInt("ModularL", "ModularL", 0, 0);
@@ -815,7 +816,15 @@ std::unique_ptr<RooAbsReal> createNLL(RooAbsPdf &pdf, RooAbsData &data, const Ro
       return nullptr;
    }
 
+   const double paramCountPenalty = pc.getDouble("paramCountPenalty");
+
    if (pc.getInt("ModularL")) {
+      if (paramCountPenalty != 0.) {
+         std::string errMsg = "RooAbsPdf::createNLL(" + std::string(pdf.GetName()) +
+                              "): ParameterCountPenalty() is not supported with ModularL().";
+         oocoutE(&pdf, InputArguments) << errMsg << std::endl;
+         throw std::invalid_argument(errMsg);
+      }
       int lut[3] = {2, 1, 0};
       RooFit::TestStatistics::RooAbsL::Extended ext{
          static_cast<RooFit::TestStatistics::RooAbsL::Extended>(lut[pc.getInt("ext")])};
@@ -960,6 +969,7 @@ std::unique_ptr<RooAbsReal> createNLL(RooAbsPdf &pdf, RooAbsData &data, const Ro
    auto nllWrapper = std::make_unique<RooFit::Experimental::RooEvaluatorWrapper>(
       *nll, &data, evalBackend == RooFit::EvalBackend::Value::Cuda, rangeName ? rangeName : "", pdfClone.get(),
       takeGlobalObservablesFromData, nWorkers);
+   nllWrapper->setParameterCountPenalty(paramCountPenalty);
 
    // We destroy the timing scrope for createNLL prematurely, because we
    // separately measure the time for jitting and gradient creation
@@ -1136,7 +1146,7 @@ std::unique_ptr<RooFitResult> fitTo(RooAbsReal &real, RooAbsData &data, const Ro
       nllCmdListString = "ProjectedObservables,Extended,Range,"
                          "RangeWithName,SumCoefRange,NumCPU,SplitRange,Constrained,Constrain,ExternalConstraints,"
                          "CloneData,GlobalObservables,GlobalObservablesSource,GlobalObservablesTag,"
-                         "EvalBackend,IntegrateBins,ModularL";
+                         "EvalBackend,IntegrateBins,ModularL,ParameterCountPenalty";
 
       if (!parallelRequested && !cmdEnabled("ModularL")) {
          nllCmdListString += ",OffsetLikelihood";
