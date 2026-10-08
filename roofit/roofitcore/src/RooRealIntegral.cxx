@@ -659,6 +659,23 @@ RooRealIntegral::RooRealIntegral(const char *name, const char *title,
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// The parameters of the integrand are direct servers of the integral, so the
+/// integrand has to be asked which of them are disconnected, for example the
+/// parameters of the pdfs that a RooMultiPdf doesn't select.
+
+void RooRealIntegral::getParametersHook(const RooArgSet *nset, RooArgSet *list, bool stripDisconnected) const
+{
+   if (!stripDisconnected)
+      return;
+   RooArgSet disconnected;
+   RooArgSet connected;
+   _function->getParameters(nset, disconnected, false);
+   _function->getParameters(nset, connected, true);
+   disconnected.remove(connected);
+   list->remove(disconnected);
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Set appropriate cache operation mode for integral depending on cache operation
 /// mode of server objects
 

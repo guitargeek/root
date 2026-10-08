@@ -361,4 +361,12 @@ TEST(RooMultiPdf, StripDisconnectedParameterTest)
    EXPECT_TRUE(params.find("sigma1") != nullptr);
    EXPECT_TRUE(params.find("mean2") != nullptr);
    EXPECT_TRUE(params.find("sigma2") != nullptr);
+
+   // --- Case 3: below an integral, which has the parameters of the integrand as servers ---
+   std::unique_ptr<RooAbsReal> integral{multiPdf.createIntegral(x)};
+   params.removeAll();
+   integral->getParameters(nullptr, params, true);
+
+   EXPECT_TRUE(params.find("mean1") != nullptr);
+   EXPECT_TRUE(params.find("mean2") == nullptr);
 }
