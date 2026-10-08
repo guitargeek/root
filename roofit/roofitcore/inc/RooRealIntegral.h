@@ -106,6 +106,8 @@ protected:
   bool redirectServersHook(const RooAbsCollection& newServerList,
                  bool mustReplaceAll, bool nameChange, bool isRecursive) override ;
 
+  void getParametersHook(const RooArgSet *nset, RooArgSet *list, bool stripDisconnected) const override;
+
   // Internal function to get the normalization set for the integrated
   // function. By default, we will take the normalization set from the function
   // proxy, but _funcNormSet will be used if it is set.
