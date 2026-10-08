@@ -87,6 +87,13 @@ Concretely, this means:
     the `cpu` backend overestimated the parameter uncertainties by a factor
     of sqrt(2).
 
+### Penalty for the number of parameters in discrete profiling
+
+The new `RooFit::ParameterCountPenalty(double perParameter)` command argument for `createNLL()` and `fitTo()` adds `perParameter` times the change in the number of floating parameters that the likelihood depends on since its creation.
+When a **RooMultiPdf** or **RooMultiReal** selects a model with more parameters, the likelihood is penalized accordingly, also while `RooMinimizer::minimize()` profiles the index categories.
+Parameters shared by several models are counted once.
+Use 1 for the Akaike information criterion, or 0.5 for one unit of 2·NLL per parameter like the default of the previous RooMultiPdf penalty.
+
 ## Graphics and GUI
 
 ## Geometry

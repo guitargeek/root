@@ -1,9 +1,13 @@
+#include <RooAddPdf.h>
 #include <RooCategory.h>
 #include <RooConstVar.h>
+#include <RooDataSet.h>
 #include <RooGaussian.h>
+#include <RooHelpers.h>
 #include <RooMultiPdf.h>
 #include <RooMultiReal.h>
 #include <RooRealVar.h>
+#include <RooSimultaneous.h>
 #include <RooBernstein.h>
 #include <RooExponential.h>
 #include <RooMinimizer.h>
@@ -370,4 +374,155 @@ TEST(RooMultiPdf, StripDisconnectedParameterTest)
 
    EXPECT_TRUE(params.find("mean1") != nullptr);
    EXPECT_TRUE(params.find("mean2") == nullptr);
+}
+
+// The penalty from ParameterCountPenalty() follows the selected pdf (GitHub issue #23454).
+TEST(RooMultiPdf, ParameterCountPenalty)
+{
+   using namespace RooFit;
+
+   RooRealVar x("x", "x", -10, 10);
+   RooRealVar lambda("lambda", "lambda", -0.1, -1., 0.);
+   RooRealVar mean("mean", "mean", 0., -5., 5.);
+   RooRealVar sigma("sigma", "sigma", 2., 0.1, 10.);
+   RooExponential expo("expo", "expo", x, lambda);
+   RooGaussian gauss("gauss", "gauss", x, mean, sigma);
+   RooCategory index("index", "index");
+   RooMultiPdf multiPdf("multiPdf", "multiPdf", index, {expo, gauss});
+
+   std::unique_ptr<RooDataSet> data{gauss.generate(x, 100)};
+
+   for (EvalBackend backend : {EvalBackend::Cpu(), EvalBackend::CodegenNoGrad()}) {
+      index.setIndex(1);
+      std::unique_ptr<RooAbsReal> nll{multiPdf.createNLL(*data, backend, ParameterCountPenalty(0.5))};
+      std::unique_ptr<RooAbsReal> nllRef{multiPdf.createNLL(*data, backend)};
+      EXPECT_DOUBLE_EQ(nll->getVal(), nllRef->getVal());
+
+      index.setIndex(0);
+      EXPECT_DOUBLE_EQ(nll->getVal(), nllRef->getVal() - 0.5);
+
+      // Fixing a parameter after the creation doesn't change the penalty
+      lambda.setConstant(true);
+      EXPECT_DOUBLE_EQ(nll->getVal(), nllRef->getVal() - 0.5);
+      lambda.setConstant(false);
+   }
+
+   RooHelpers::HijackMessageStream hijack(RooFit::ERROR, RooFit::InputArguments);
+   EXPECT_THROW(std::unique_ptr<RooAbsReal>{multiPdf.createNLL(*data, ModularL(true), ParameterCountPenalty(0.5))},
+                std::invalid_argument);
+}
+
+// Parameters shared by several pdfs are counted once.
+TEST(RooMultiPdf, ParameterCountPenaltySharedParameters)
+{
+   RooRealVar x("x", "x", 0, 10);
+   RooRealVar lambda("lambda", "lambda", -0.3, -1., 0.);
+   RooRealVar mean("mean", "mean", 5., 0., 10.);
+   RooRealVar sigmaA("sigmaA", "sigmaA", 2., 0.1, 10.);
+   RooRealVar sigmaB("sigmaB", "sigmaB", 2., 0.1, 10.);
+   RooExponential expo("expo", "expo", x, lambda);
+   RooGaussian gaussA("gaussA", "gaussA", x, mean, sigmaA);
+   RooGaussian gaussB("gaussB", "gaussB", x, mean, sigmaB);
+   RooCategory indexA("indexA", "indexA");
+   RooCategory indexB("indexB", "indexB");
+   RooMultiPdf multiA("multiA", "multiA", indexA, {expo, gaussA});
+   RooMultiPdf multiB("multiB", "multiB", indexB, {gaussB, expo});
+
+   RooCategory channel("channel", "channel", {{"A", 0}, {"B", 1}});
+   RooSimultaneous sim("sim", "sim", {{"A", &multiA}, {"B", &multiB}}, channel);
+
+   std::unique_ptr<RooDataSet> dataA{gaussA.generate(x, 100)};
+   std::unique_ptr<RooDataSet> dataB{gaussB.generate(x, 100)};
+   RooDataSet data("data", "data", x, RooFit::Index(channel),
+                   RooFit::Import({{"A", dataA.get()}, {"B", dataB.get()}}));
+
+   // Created with {lambda, mean, sigmaB}
+   std::unique_ptr<RooAbsReal> nll{sim.createNLL(data, RooFit::ParameterCountPenalty(1.))};
+   std::unique_ptr<RooAbsReal> nllRef{sim.createNLL(data)};
+
+   auto penalty = [&](int iA, int iB) {
+      indexA.setIndex(iA);
+      indexB.setIndex(iB);
+      return nll->getVal() - nllRef->getVal();
+   };
+   EXPECT_NEAR(penalty(1, 0), 0., 1e-9);  // {mean, sigmaA, sigmaB}
+   EXPECT_NEAR(penalty(0, 1), -2., 1e-9); // {lambda}
+   EXPECT_NEAR(penalty(1, 1), 0., 1e-9);  // {lambda, mean, sigmaA}
+}
+
+// The parameters below the normalization integral of an extended fit in a
+// range are counted too.
+TEST(RooMultiPdf, ParameterCountPenaltyExtendedRange)
+{
+   using namespace RooFit;
+
+   RooRealVar x("x", "x", 0, 10);
+   x.setRange("fitRange", 0, 5);
+   RooRealVar lambda("lambda", "lambda", -0.3, -1., 0.);
+   RooRealVar mean("mean", "mean", 5., 0., 10.);
+   RooRealVar sigma("sigma", "sigma", 2., 0.1, 10.);
+   RooExponential expo("expo", "expo", x, lambda);
+   RooGaussian gauss("gauss", "gauss", x, mean, sigma);
+   RooCategory index("index", "index");
+   RooMultiPdf multiPdf("multiPdf", "multiPdf", index, {expo, gauss});
+   RooRealVar n("n", "n", 100., 0., 1000.);
+   RooAddPdf model("model", "model", {multiPdf}, {n});
+
+   std::unique_ptr<RooDataSet> data{expo.generate(x, 100)};
+
+   index.setIndex(0);
+   std::unique_ptr<RooAbsReal> nll{model.createNLL(*data, Range("fitRange"), ParameterCountPenalty(1.))};
+   std::unique_ptr<RooAbsReal> nllRef{model.createNLL(*data, Range("fitRange"))};
+
+   index.setIndex(1);
+   EXPECT_DOUBLE_EQ(nll->getVal(), nllRef->getVal() + 1.);
+}
+
+// RooMinimizer::minimize() profiles floating index categories, comparing the
+// minima including the penalty.
+TEST(RooMultiPdf, ParameterCountPenaltyDiscreteProfiling)
+{
+   RooRealVar x("x", "x", 0, 10);
+   RooRealVar lambda1("lambda1", "lambda1", -0.2, -5., 0.);
+   RooRealVar lambda2("lambda2", "lambda2", -2., -5., 0.);
+   RooRealVar frac("frac", "frac", 0.5, 0., 1.);
+   RooExponential expo1("expo1", "expo1", x, lambda1);
+   RooExponential expo2("expo2", "expo2", x, lambda2);
+   RooAddPdf sum("sum", "sum", {expo1, expo2}, frac);
+   RooCategory index("index", "index");
+   RooMultiPdf multiPdf("multiPdf", "multiPdf", index, {expo1, sum});
+
+   std::unique_ptr<RooDataSet> data{sum.generate(x, 1000)};
+
+   auto bestIndex = [&](double perParameter) {
+      index.setIndex(1);
+      std::unique_ptr<RooAbsReal> nll{multiPdf.createNLL(*data, RooFit::ParameterCountPenalty(perParameter))};
+      RooMinimizer minim{*nll};
+      minim.setPrintLevel(-1);
+      minim.minimize("Minuit2", "");
+      return index.getCurrentIndex();
+   };
+   EXPECT_EQ(bestIndex(0.), 1);
+   // A penalty much larger than the improvement from the two extra parameters
+   EXPECT_EQ(bestIndex(1000.), 0);
+}
+
+TEST(RooMultiReal, ParameterCountPenalty)
+{
+   RooRealVar x("x", "x", -10, 10);
+   RooConstVar zero("zero", "zero", 0.);
+   RooRealVar mean("mean", "mean", 0., -5., 5.);
+   RooRealVar sigma("sigma", "sigma", 2., 0.1, 10.);
+   RooCategory index("index", "index");
+   RooMultiReal meanChoice("meanChoice", "meanChoice", index, {zero, mean});
+   RooGaussian gauss("gauss", "gauss", x, meanChoice, sigma);
+
+   std::unique_ptr<RooDataSet> data{gauss.generate(x, 100)};
+
+   index.setIndex(0);
+   std::unique_ptr<RooAbsReal> nll{gauss.createNLL(*data, RooFit::ParameterCountPenalty(1.))};
+   std::unique_ptr<RooAbsReal> nllRef{gauss.createNLL(*data)};
+
+   index.setIndex(1);
+   EXPECT_DOUBLE_EQ(nll->getVal(), nllRef->getVal() + 1.);
 }

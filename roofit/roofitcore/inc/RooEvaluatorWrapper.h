@@ -21,8 +21,11 @@
 #include <RooRealProxy.h>
 #include <RooSetProxy.h>
 
+#include <map>
 #include <memory>
 #include <stack>
+#include <unordered_set>
+#include <vector>
 
 class ChangeOperModeRAII;
 class RooAbsArg;
@@ -64,6 +67,7 @@ public:
    void generateHessian();
 
    void setUseGeneratedFunctionCode(bool);
+   void setParameterCountPenalty(double perParameter);
    void writeDebugMacro(std::string const &) const;
 
    std::unique_ptr<ChangeOperModeRAII> setOperModes(RooAbsArg::OperMode opMode);
@@ -78,6 +82,8 @@ protected:
 
 private:
    void createFuncWrapper();
+   double parameterCountPenalty() const;
+   int countPenaltyParameters() const;
 
    std::shared_ptr<RooFit::Evaluator> _evaluator;
    std::shared_ptr<RooFuncWrapper> _funcWrapper;
@@ -90,6 +96,13 @@ private:
    bool _useGeneratedFunctionCode = false;
    std::stack<std::vector<double>> _vectorBuffers; // used for preserving resources
    std::map<RooFit::Detail::DataKey, std::span<const double>> _dataSpans;
+   double _penaltyPerParameter = 0.0;
+   std::unordered_set<RooAbsArg const *> _penaltyParams; // floating parameters at creation
+   int _nPenaltyParamsRef = 0;
+   std::vector<RooAbsCategory const *> _penaltyCategories;
+   mutable std::vector<int> _penaltyCategoryIndices;
+   mutable std::map<std::vector<int>, int> _nPenaltyParamsCache; // by category indices
+   mutable double _penalty = 0.0;
 };
 
 } // namespace RooFit::Experimental

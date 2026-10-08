@@ -111,8 +111,9 @@ for i in range(data1.numEntries()):
     catIndex.setLabel("cat1")
     combined_data.add(combined_vars)
 
-
-nll = simPdf.createNLL(combined_data)
+# Each additional parameter of the selected pdfs adds 0.5 to the NLL, so that
+# pdfs with more parameters are only preferred if they fit significantly better.
+nll = simPdf.createNLL(combined_data, ParameterCountPenalty=0.5)
 minim = ROOT.RooMinimizer(nll)
 minim.setStrategy(1)
 minim.setEps(1e-7)

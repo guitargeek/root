@@ -118,8 +118,10 @@ void rf619_discrete_profiling()
       data->add(vars);
    }
 
-   // Create an NLL and minimize it via the discrete profiling method.
-   std::unique_ptr<RooAbsReal> nll1(simPdf.createNLL(*data));
+   // Create an NLL and minimize it via the discrete profiling method. Each
+   // additional parameter of the selected pdfs adds 0.5 to the NLL, so that
+   // pdfs with more parameters are only preferred if they fit significantly better.
+   std::unique_ptr<RooAbsReal> nll1(simPdf.createNLL(*data, ParameterCountPenalty(0.5)));
    RooMinimizer minim(*nll1);
 
    minim.setStrategy(1);

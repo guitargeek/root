@@ -888,6 +888,12 @@ double RooAbsPdf::extendedTerm(RooAbsData const& data, bool weightSquared, bool 
  *                                                 - precision = 0: Activate bin integration only for continuous PDFs fit to a RooDataHist.
  *                                                 - precision < 0: Deactivate.
  *                                                 \see RooBinSamplingPdf
+ * <tr><td> `ParameterCountPenalty(double perParameter)` <td> Add `perParameter` times the change in the number of parameters that the likelihood depends on since its creation,
+ *                                                            for example after selecting a pdf with more or fewer parameters in a RooMultiPdf or RooMultiReal.
+ *                                                            Only parameters that are floating at creation are counted, so the parameters of all alternatives should be floating then.
+ *                                                            As the penalty is relative to the model at creation, the values of likelihoods created with different models are not comparable.
+ *                                                            Use 1 for the Akaike information criterion, or 0.5 for one unit of \f$2\cdot \text{NLL}\f$ per parameter as in the
+ *                                                            discrete profiling method. Not supported with `ModularL()`. The default is 0.
  * <tr><td> `ModularL(bool flag)`           <td>  Enables usage of a modular likelihood class in the back-end that is required for the **experimental** parallel minimization of likelihoods.
  *                                                Note that it is currently *not recommended* to use Modular likelihoods without any parallelization enabled in the minimization,
  *                                                since many features do not work (for example some ranged fits, offsetting, external constraints, or conditional pdfs).

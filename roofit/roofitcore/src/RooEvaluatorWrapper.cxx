@@ -24,6 +24,7 @@ Wraps a RooFit::Evaluator that evaluates a RooAbsReal back into a RooAbsReal.
 #include "RooEvaluatorWrapper.h"
 
 #include <Roo1DTable.h>
+#include <RooAbsCategory.h>
 #include <RooAbsData.h>
 #include <RooAbsPdf.h>
 #include <RooCategory.h>
@@ -414,7 +415,14 @@ RooEvaluatorWrapper::RooEvaluatorWrapper(const RooEvaluatorWrapper &other, const
      _rangeName{other._rangeName},
      _pdf{other._pdf},
      _takeGlobalObservablesFromData{other._takeGlobalObservablesFromData},
-     _dataSpans{other._dataSpans}
+     _dataSpans{other._dataSpans},
+     _penaltyPerParameter{other._penaltyPerParameter},
+     _penaltyParams{other._penaltyParams},
+     _nPenaltyParamsRef{other._nPenaltyParamsRef},
+     _penaltyCategories{other._penaltyCategories},
+     _penaltyCategoryIndices{other._penaltyCategoryIndices},
+     _nPenaltyParamsCache{other._nPenaltyParamsCache},
+     _penalty{other._penalty}
 {
    _paramSet.add(other._paramSet);
 }
@@ -986,7 +994,7 @@ void )" << filename
 double RooEvaluatorWrapper::evaluate() const
 {
    if (_useGeneratedFunctionCode)
-      return _funcWrapper->evaluate();
+      return _funcWrapper->evaluate() + parameterCountPenalty();
 
    if (!_evaluator)
       return 0.0;
@@ -994,7 +1002,59 @@ double RooEvaluatorWrapper::evaluate() const
    _evaluator->setOffsetMode(hideOffset() ? RooFit::EvalContext::OffsetMode::WithoutOffset
                                           : RooFit::EvalContext::OffsetMode::WithOffset);
 
-   return _evaluator->run()[0];
+   return _evaluator->run()[0] + parameterCountPenalty();
+}
+
+/// Add `perParameter` times the change in the number of parameters that the
+/// likelihood depends on, counting only the ones that are floating at this
+/// point. They are counted again when a category changes, with
+/// RooAbsArg::getParameters(), which leaves out for example the parameters of
+/// the pdfs that a RooMultiPdf doesn't select.
+void RooEvaluatorWrapper::setParameterCountPenalty(double perParameter)
+{
+   _penaltyPerParameter = perParameter;
+   _penaltyParams.clear();
+   _penaltyCategories.clear();
+   _penaltyCategoryIndices.clear();
+   _nPenaltyParamsCache.clear();
+   _penalty = 0.0;
+   if (perParameter == 0.0)
+      return;
+   for (RooAbsArg *param : _paramSet) {
+      if (auto *cat = dynamic_cast<RooAbsCategory const *>(param)) {
+         _penaltyCategories.push_back(cat);
+         _penaltyCategoryIndices.push_back(cat->getCurrentIndex());
+      } else if (!param->isConstant()) {
+         _penaltyParams.insert(param);
+      }
+   }
+   _nPenaltyParamsRef = countPenaltyParameters();
+}
+
+double RooEvaluatorWrapper::parameterCountPenalty() const
+{
+   bool changed = false;
+   for (std::size_t i = 0; i < _penaltyCategories.size(); ++i) {
+      const int index = _penaltyCategories[i]->getCurrentIndex();
+      changed |= index != _penaltyCategoryIndices[i];
+      _penaltyCategoryIndices[i] = index;
+   }
+   if (changed)
+      _penalty = _penaltyPerParameter * (countPenaltyParameters() - _nPenaltyParamsRef);
+   return _penalty;
+}
+
+int RooEvaluatorWrapper::countPenaltyParameters() const
+{
+   auto found = _nPenaltyParamsCache.find(_penaltyCategoryIndices);
+   if (found != _nPenaltyParamsCache.end())
+      return found->second;
+   RooArgSet params;
+   _topNode->getParameters(nullptr, params, /*stripDisconnected=*/true);
+   const int n = std::count_if(params.begin(), params.end(),
+                               [&](RooAbsArg const *param) { return _penaltyParams.count(param) > 0; });
+   _nPenaltyParamsCache.emplace(_penaltyCategoryIndices, n);
+   return n;
 }
 
 bool RooEvaluatorWrapper::setData(RooAbsData &data, bool /*cloneData*/)

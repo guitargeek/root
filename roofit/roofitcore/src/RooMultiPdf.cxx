@@ -17,7 +17,11 @@
 
    The class RooMultiPdf allows for the creation of a RooMultiPdf object,
    which can switch between previously set probability density functions (PDF)
-   by setting their associated indices.*/
+   by setting their associated indices.
+
+   To penalize the pdfs with more parameters when comparing the likelihood for
+   different indices, for example in the discrete profiling method, create the
+   likelihood with RooFit::ParameterCountPenalty().*/
 
 #include <RooMultiPdf.h>
 #include <RooFit/Detail/MathFuncs.h>

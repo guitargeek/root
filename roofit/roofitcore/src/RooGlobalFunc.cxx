@@ -483,6 +483,15 @@ RooCmdArg IntegrateBins(double precision)
    return RooCmdArg("IntegrateBins", 0, 0, precision);
 }
 
+/// Penalize the likelihood by `perParameter` for each floating parameter that
+/// it depends on, relative to the model at its creation, for example after
+/// selecting a pdf with more parameters in a RooMultiPdf or RooMultiReal.
+/// \see RooAbsPdf::createNLL().
+RooCmdArg ParameterCountPenalty(double perParameter)
+{
+   return RooCmdArg("ParameterCountPenalty", 0, 0, perParameter);
+}
+
 // RooAbsCollection::printLatex arguments
 RooCmdArg Columns(Int_t ncol)
 {
