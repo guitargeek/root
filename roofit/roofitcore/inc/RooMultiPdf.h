@@ -8,25 +8,19 @@
 
 class RooMultiPdf : public RooAbsPdf {
 public:
-   enum PenaltyScheme {
-      PVAL,
-      AIC
-   };
    RooMultiPdf() {}
    RooMultiPdf(const char *name, const char *title, RooCategory &, const RooArgList &_c);
    RooMultiPdf(const RooMultiPdf &other, const char *name = nullptr);
    TObject *clone(const char *newname) const override { return new RooMultiPdf(*this, newname); }
 
    inline bool checkIndexDirty() const { return _oldIndex != x; }
-   inline double getCorrection() const override { return cFactor * static_cast<RooAbsReal *>(corr.at(x))->getVal(); }
+   inline double getCorrection() const { return cFactor * static_cast<RooAbsReal *>(corr.at(x))->getVal(); }
    inline RooAbsPdf *getCurrentPdf() const { return getPdf(getCurrentIndex()); }
    int getNumPdfs() const { return c.size(); }
 
    inline const RooCategoryProxy &indexCategory() const { return x; }
    inline const RooListProxy &getPdfList() const { return c; }
 
-   void setCorrectionFactor(PenaltyScheme penal) { cFactor = penal == AIC ? 1.0 : 0.5; }
-   void setCorrectionFactor(double penal) { cFactor = penal; }
    inline int getCurrentIndex() const { return static_cast<int>(x); }
    inline RooAbsPdf *getPdf(int index) const { return static_cast<RooAbsPdf *>(c.at(index)); }
    // Always normalized because each pdf is normalized

@@ -21,7 +21,8 @@
 
    To penalize the pdfs with more parameters when comparing the likelihood for
    different indices, for example in the discrete profiling method, create the
-   likelihood with RooFit::ParameterCountPenalty().*/
+   likelihood with RooFit::ParameterCountPenalty(). The getCorrection()
+   function is not used by RooFit.*/
 
 #include <RooMultiPdf.h>
 #include <RooFit/Detail/MathFuncs.h>

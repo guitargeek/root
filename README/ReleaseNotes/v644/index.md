@@ -94,6 +94,10 @@ When a **RooMultiPdf** or **RooMultiReal** selects a model with more parameters,
 Parameters shared by several models are counted once.
 Use 1 for the Akaike information criterion, or 0.5 for one unit of 2·NLL per parameter like the default of the previous RooMultiPdf penalty.
 
+This replaces the penalty that `createNLL()` added for a **RooMultiPdf** at the top of the model, which was computed when creating the likelihood and didn't change with the index ([GitHub issue #23454](https://github.com/root-project/root/issues/23454)).
+Without the new command argument, there is no penalty.
+The virtual function `RooAbsPdf::getCorrection()`, as well as `RooMultiPdf::setCorrectionFactor()` and the `RooMultiPdf::PenaltyScheme` enum, are removed. `RooMultiPdf::getCorrection()` remains for compatibility, but is not used by RooFit.
+
 ## Graphics and GUI
 
 ## Geometry

@@ -32,7 +32,6 @@
 #include <RooFitResult.h>
 #include <RooLinkedList.h>
 #include <RooMinimizer.h>
-#include <RooConstVar.h>
 #include <RooRealVar.h>
 #include <RooSimultaneous.h>
 #include <RooFormulaVar.h>
@@ -944,25 +943,6 @@ std::unique_ptr<RooAbsReal> createNLL(RooAbsPdf &pdf, RooAbsData &data, const Ro
 
    auto nll = createNLLNew(*pdfClone, data, std::move(compiledConstr), rangeName ? rangeName : "", projDeps, ext,
                            pc.getDouble("IntegrateBins"), offset);
-
-   const double correction = pdfClone->getCorrection();
-
-   if (correction > 0) {
-      oocoutI(&pdf, Fitting) << "[FitHelpers] Detected correction term from RooAbsPdf::getCorrection(). "
-                             << "Adding penalty to NLL." << std::endl;
-
-      // Convert the multiplicative correction to an additive term in -log L
-      auto penaltyTerm = std::make_unique<RooConstVar>((baseName + "_Penalty").c_str(),
-                                                       "Penalty term from getCorrection()", correction);
-
-      // add penalty and NLL
-      auto correctedNLL = std::make_unique<RooAddition>((baseName + "_corrected").c_str(), "NLL + penalty",
-                                                        RooArgSet{*nll, *penaltyTerm});
-
-      // transfer ownership of terms
-      correctedNLL->addOwnedComponents(std::move(nll), std::move(penaltyTerm));
-      nll = std::move(correctedNLL);
-   }
 
    const int nWorkers = effectiveNumWorkers(pdf, evalBackend, pc.getInt("numcpu"));
 
