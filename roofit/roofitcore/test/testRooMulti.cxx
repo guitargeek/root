@@ -256,9 +256,10 @@ TEST(RooMultiPdfTest, Minimization)
       params.assign(origParams);
    }
 
-   // Validate the results
-   EXPECT_DOUBLE_EQ(multiNllVals[0], nllVal1);
-   EXPECT_DOUBLE_EQ(multiNllVals[1], nllVal2);
+   // Validate the results. The minimizations are independent, so the minima
+   // only agree up to the convergence tolerance of Minuit.
+   EXPECT_NEAR(multiNllVals[0], nllVal1, 1e-2);
+   EXPECT_NEAR(multiNllVals[1], nllVal2, 1e-2);
 }
 TEST(RooMultiReal, SelectsCorrectModel)
 {
