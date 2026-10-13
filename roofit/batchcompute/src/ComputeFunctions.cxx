@@ -32,6 +32,7 @@ https://developer.nvidia.com/blog/cuda-pro-tip-write-flexible-kernels-grid-strid
 #include <RooHeterogeneousMath.h>
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <vector>
 
@@ -340,10 +341,12 @@ __rooglobal__ void computeDstD0BG(Batches &batches)
    Batch A = batches.args[3];
    Batch B = batches.args[4];
    for (size_t i = BEGIN; i < batches.nEvents; i += STEP) {
+      const double arg = DM[i] - DM0[i];
       const double ratio = DM[i] / DM0[i];
-      const double arg1 = (DM0[i] - DM[i]) / C[i];
       const double arg2 = A[i] * fast_log(ratio);
-      batches.output[i] = (1 - fast_exp(arg1)) * fast_exp(arg2) + B[i] * (ratio - 1);
+      // -expm1(-x) == 1 - exp(-x), and arg / dm0 == ratio - 1, but without
+      // cancellation near the threshold
+      batches.output[i] = -std::expm1(-arg / C[i]) * fast_exp(arg2) + B[i] * arg / DM0[i];
    }
 
    for (size_t i = BEGIN; i < batches.nEvents; i += STEP) {

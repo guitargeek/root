@@ -10,6 +10,8 @@ Giovanni Marchiori (30/3/2016) Implemented analytic integral
 
 
 #include "RooGaussExpTails.h"
+
+#include <RooFit/Detail/MathFuncs.h>
 #include "RooAbsReal.h"
 #include <cmath>
 #include "Math/ProbFuncMathCore.h"
@@ -49,8 +51,7 @@ inline double gaussianIntegral(double tmin, double tmax)
 
 inline double tailIntegral(double tmin, double tmax, double k)
 {
-   double a = std::exp(0.5 * k * k) / k;
-   return a * (std::exp(k * tmax) - std::exp(k * tmin));
+   return std::exp(0.5 * k * k) * RooFit::Detail::MathFuncs::exponentialIntegral(tmin, tmax, k);
 }
 
 } // namespace

@@ -72,7 +72,9 @@ double RooDstD0BG::evaluate() const
    if (arg <= 0)
       return 0;
    double ratio = dm / dm0;
-   double val = (1 - std::exp(-arg / C)) * std::pow(ratio, A) + B * (ratio - 1);
+   // -expm1(-x) == 1 - exp(-x), and arg / dm0 == ratio - 1, but without
+   // cancellation near the threshold
+   double val = -std::expm1(-arg / C) * std::pow(ratio, A) + B * arg / dm0;
 
    return (val > 0 ? val : 0);
 }

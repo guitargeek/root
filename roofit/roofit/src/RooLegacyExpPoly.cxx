@@ -25,6 +25,8 @@ RooLegacyExpPoly::RooLegacyExpPoly(const char*, const char*, RooAbsReal&, const 
 
 #include <RooLegacyExpPoly.h>
 
+#include <RooFit/Detail/MathFuncs.h>
+
 #include <RooAbsReal.h>
 #include <RooArgList.h>
 #include <RooMath.h>
@@ -262,7 +264,7 @@ double RooLegacyExpPoly::analyticalIntegral(int /*code*/, const char *rangeName)
    case 2: {
       const double a = coefs[1 - _lowestOrder];
       if (a != 0) {
-         return 1. / a * (exp(a * xmax) - exp(a * xmin)) * (_lowestOrder == 0 ? exp(coefs[0]) : 1);
+         return RooFit::Detail::MathFuncs::exponentialIntegral(xmin, xmax, a) * (_lowestOrder == 0 ? exp(coefs[0]) : 1);
       } else {
          return xmax - xmin;
       }
@@ -282,7 +284,7 @@ double RooLegacyExpPoly::analyticalIntegral(int /*code*/, const char *rangeName)
          double retval = exp(-b * b / (4 * absa) + c) * std::sqrt(PI) * d / (2 * sqrta);
          return retval;
       } else if (b != 0) {
-         return 1. / b * (std::exp(b * xmax) - exp(b * xmin)) * exp(c);
+         return RooFit::Detail::MathFuncs::exponentialIntegral(xmin, xmax, b) * exp(c);
       } else {
          return xmax - xmin;
       }
