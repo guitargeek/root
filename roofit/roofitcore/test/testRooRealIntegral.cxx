@@ -508,10 +508,11 @@ TEST(RooRealIntegral, GaussianWithSigmaDependingOnX)
    EXPECT_EQ(val1, val2);
 }
 
-// The integral owns clones of the integration variables that the function
-// doesn't depend on. A copy needs its own clones, because the RooGenProdProj
-// keeps only copies of its partial integrals and deletes the originals.
-TEST(RooRealIntegral, CopyOwnsFactorizedObservables)
+// The integration variables that the function doesn't depend on are not
+// cloned: the integral and its copies refer to the variable itself. A copy
+// must stay valid when the original integral is deleted, because the
+// RooGenProdProj keeps only copies of its partial integrals.
+TEST(RooRealIntegral, CopySharesFactorizedObservables)
 {
    RooRealVar x{"x", "x", 0.0, 2.0};
    RooRealVar y{"y", "y", 0.0, 5.0};
@@ -520,14 +521,15 @@ TEST(RooRealIntegral, CopyOwnsFactorizedObservables)
    std::unique_ptr<RooAbsReal> integral{func.createIntegral({x, y})};
    std::unique_ptr<RooAbsReal> copy{static_cast<RooAbsReal *>(integral->clone())};
 
-   RooAbsArg *originalY = integral->findServer("y");
-   RooAbsArg *copyY = copy->findServer("y");
-   ASSERT_NE(originalY, nullptr);
-   ASSERT_NE(copyY, nullptr);
-   EXPECT_NE(copyY, originalY);
+   EXPECT_EQ(integral->findServer("y"), &y);
+   EXPECT_EQ(copy->findServer("y"), &y);
 
    const double ref = integral->getVal();
    EXPECT_NEAR(ref, 2.0 * 5.0, 1e-8);
    integral.reset();
    EXPECT_DOUBLE_EQ(copy->getVal(), ref);
+
+   // The integral follows the range of the factorized observable.
+   y.setRange(0.0, 10.0);
+   EXPECT_NEAR(copy->getVal(), 2.0 * 10.0, 1e-8);
 }

@@ -397,9 +397,16 @@ RooRealIntegral::RooRealIntegral(const char *name, const char *title,
       _valid= false;
     }
     if (!function.dependsOn(*arg)) {
-      std::unique_ptr<RooAbsArg> argClone{static_cast<RooAbsArg*>(arg->Clone())};
-      _facList.add(*argClone);
-      addOwnedComponents(std::move(argClone));
+      // Note that the factorizing observable itself is added, and not a clone
+      // of it. A clone would be a second node with the same name in the
+      // computation graph, and such duplicates can't be resolved by name
+      // anymore, for example when the observables of a compiled computation
+      // graph are connected to the dataset columns. Since the factorizing
+      // observables are only shape servers, the integral is not recomputed
+      // when their value changes, but only when their range changes, which is
+      // what we want. Like for the other integration variables, the integral
+      // must therefore not outlive these observables.
+      _facList.add(*arg);
     }
   }
 
@@ -747,7 +754,7 @@ RooRealIntegral::RooRealIntegral(const RooRealIntegral &other, const char *name)
      _intList("!intList", this, other._intList),
      _anaList("!anaList", this, other._anaList),
      _jacList("!jacList", this, other._jacList),
-     _facList("!facList", "Variables independent of function", this, false, true),
+     _facList("!facList", this, other._facList),
      _function("!func", this, other._function),
      _iconfig(other._iconfig),
      _sumCat("!sumCat", this, other._sumCat),
@@ -755,15 +762,6 @@ RooRealIntegral::RooRealIntegral(const RooRealIntegral &other, const char *name)
      _intOperMode(other._intOperMode),
      _rangeName(other._rangeName)
 {
-   // The factorized observables are clones owned by the original integral, so
-   // the copy needs its own clones to stay valid when the original is deleted.
-   for (RooAbsArg *arg : other._facList) {
-      removeServer(*arg, true);
-      std::unique_ptr<RooAbsArg> argClone{static_cast<RooAbsArg *>(arg->Clone())};
-      _facList.add(*argClone);
-      addOwnedComponents(std::move(argClone));
-   }
-
  if(other._funcNormSet) {
    _funcNormSet = std::make_unique<RooArgSet>();
    other._funcNormSet->snapshot(*_funcNormSet, false);
@@ -1122,7 +1120,16 @@ Int_t RooRealIntegral::getCacheAllNumeric()
 std::unique_ptr<RooAbsArg>
 RooRealIntegral::compileForNormSet(RooArgSet const &normSet, RooFit::Detail::CompileContext &ctx) const
 {
-   return RooAbsReal::compileForNormSet(_funcNormSet ? *_funcNormSet : normSet, ctx);
+   if (_funcNormSet) {
+      // The _funcNormSet holds clones owned by this integral, which can be a
+      // temporary object. The normalization integrals created for the
+      // integrand keep referring to the set they are given, so pass it down
+      // in terms of the integrand's own observables.
+      RooArgSet funcNormSet;
+      _function->getObservables(_funcNormSet.get(), funcNormSet);
+      return RooAbsReal::compileForNormSet(funcNormSet, ctx);
+   }
+   return RooAbsReal::compileForNormSet(normSet, ctx);
 }
 
 /// Sort numeric integration variables in summation and integration lists.
