@@ -123,3 +123,27 @@ TEST(RooMomentMorphFuncND, WorkspaceDeletedBeforeNLL)
    ws.reset();
    nll.reset();
 }
+
+/// The compiled graph of the morph pdf references the original RooHistPdf
+/// templates, which are not compiled themselves. Redirecting the leftover
+/// references to the compiled observables must leave such original nodes
+/// alone, or the model of the user gets rewired to clones that die with the
+/// likelihood.
+TEST(RooMomentMorphFuncND, CompilationLeavesOriginalModelUntouched)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLevel{RooFit::FATAL};
+
+   std::unique_ptr<RooWorkspace> ws = makeMorphWorkspace(/*pdfMode=*/true);
+   RooRealVar &x = *ws->var("x");
+   RooAbsPdf &morphPdf = *ws->pdf("morph");
+   RooAbsPdf &hp0 = *ws->pdf("hp0");
+   std::unique_ptr<RooDataSet> data{hp0.generate(x, 100)};
+
+   ASSERT_EQ(hp0.findServer("x"), &x);
+   {
+      std::unique_ptr<RooAbsReal> nll{morphPdf.createNLL(*data)};
+      EXPECT_TRUE(std::isfinite(nll->getVal()));
+      EXPECT_EQ(hp0.findServer("x"), &x) << "while the likelihood is alive";
+   }
+   EXPECT_EQ(hp0.findServer("x"), &x) << "after the likelihood was deleted";
+}

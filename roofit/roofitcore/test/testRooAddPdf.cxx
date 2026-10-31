@@ -18,6 +18,7 @@
 #include <RooMsgService.h>
 #include <RooPolynomial.h>
 #include <RooProdPdf.h>
+#include <RooProduct.h>
 #include <RooRandom.h>
 #include <RooRealIntegral.h>
 #include <RooRealSumPdf.h>
@@ -30,6 +31,8 @@
 #include "gtest_wrapper.h"
 
 #include <cmath>
+#include <map>
+#include <set>
 #include <memory>
 #include <string>
 #include <vector>
@@ -935,6 +938,161 @@ TEST(RooAddPdf, ExpectedEventsFuncForAnyNormSet)
          std::unique_ptr<RooAbsReal> func{model->createExpectedEventsFunc(nset)};
          EXPECT_FLOAT_EQ(func->getVal(), model->expectedEvents(nset))
             << model->GetName() << " with normalization set " << *nset;
+      }
+   }
+}
+
+/// The likelihood of a conditional fit must be right also if the coefficients
+/// of a RooAddPdf are defined in a normalization set that includes the
+/// conditional observables. Covers the case where the compiled computation
+/// graph contained a leftover reference to the original observable, such that
+/// the pdf didn't depend on the fit observable at all, and the case where the
+/// extended term went missing.
+TEST(RooAddPdf, ConditionalLikelihood)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0, 10};
+   RooRealVar y{"y", "y", 0, 1};
+
+   RooArgSet nsetXY{x, y};
+
+   // The signal depends on the conditional observable y, the background
+   // doesn't. Like this, the coefficient projection is not trivial.
+   RooRealVar mean{"mean", "", 5.0};
+   RooRealVar sigma{"sigma", "", 1.0};
+   RooGaussian gx{"gx", "", x, mean, sigma};
+   RooRealVar cy{"cy", "", -3.0};
+   RooExponential ey{"ey", "", y, cy};
+   RooProdPdf sig{"sig", "", {gx, ey}};
+
+   RooRealVar cx{"cx", "", -0.2};
+   RooExponential ex{"ex", "", x, cx};
+   RooPolynomial uy{"uy", "", y};
+   RooProdPdf bkg{"bkg", "", {ex, uy}};
+
+   RooRealVar nsig{"nsig", "", 300., 0., 100000.};
+   RooRealVar nbkg{"nbkg", "", 700., 0., 100000.};
+
+   // The expected number of events is taken from the coefficients...
+   RooAddPdf coefModel{"coefModel", "", {sig, bkg}, {nsig, nbkg}};
+   coefModel.fixCoefNormalization(nsetXY);
+
+   // ...or from the component pdfs.
+   RooExtendPdf esig{"esig", "", sig, nsig};
+   RooExtendPdf ebkg{"ebkg", "", bkg, nbkg};
+   RooAddPdf extModel{"extModel", "", {esig, ebkg}};
+   extModel.fixCoefNormalization(nsetXY);
+
+   RooRandom::randomGenerator()->SetSeed(42);
+   std::unique_ptr<RooAbsData> data{coefModel.generate(nsetXY, 500)};
+
+   for (RooAddPdf *model : {&coefModel, &extModel}) {
+      // Reference values, computed event by event with the plain RooFit
+      // interfaces: the conditional pdf is the joint pdf divided by its
+      // integral over the non-conditional observables.
+      std::unique_ptr<RooAbsReal> denom{model->createIntegral(RooArgSet{x}, nsetXY)};
+      double refNll = 0.0;
+      for (int i = 0; i < data->numEntries(); ++i) {
+         RooArgSet const &row = *data->get(i);
+         x.setVal(row.getRealValue("x"));
+         y.setVal(row.getRealValue("y"));
+         const double pdfVal = model->getVal(nsetXY);
+         x.setVal(row.getRealValue("x"));
+         y.setVal(row.getRealValue("y"));
+         refNll -= std::log(pdfVal / denom->getVal());
+      }
+      // The extended term is the one of the full model: like in
+      // RooAbsPdf::extendedTerm(), the expected number of events is evaluated
+      // in the full set of dataset observables.
+      const double nExpected = nsig.getVal() + nbkg.getVal();
+      const double refNllExt = refNll + nExpected - data->sumEntries() * std::log(nExpected);
+
+      for (bool extended : {false, true}) {
+         std::unique_ptr<RooAbsReal> nll{model->createNLL(*data, RooFit::ConditionalObservables(y),
+                                                          RooFit::Extended(extended), RooFit::EvalBackend::Cpu())};
+         const double ref = extended ? refNllExt : refNll;
+         EXPECT_NEAR(nll->getVal(), ref, 1e-8 * std::abs(ref)) << model->GetName() << ", extended " << extended;
+      }
+   }
+}
+
+/// The computation graph compiled for a conditional RooAddPdf must have
+/// exactly one node per variable: the dataset columns are connected by name,
+/// so with a leftover node of the same name, the data can end up in a node
+/// that the pdfs don't depend on. The graph must also not refer to objects
+/// that only live while it is compiled.
+TEST(RooAddPdf, ConditionalCompiledGraph)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooRealVar x{"x", "x", 0, 10};
+   RooRealVar y{"y", "y", 0, 1};
+
+   RooArgSet nsetX{x};
+   RooArgSet nsetXY{x, y};
+
+   RooRealVar mean{"mean", "", 5.0};
+   RooRealVar sigma{"sigma", "", 1.0};
+   RooGaussian gx{"gx", "", x, mean, sigma};
+   RooRealVar cy{"cy", "", -3.0};
+   RooExponential ey{"ey", "", y, cy};
+   RooProdPdf sig{"sig", "", {gx, ey}};
+
+   RooRealVar cx{"cx", "", -0.2};
+   RooExponential ex{"ex", "", x, cx};
+   RooPolynomial uy{"uy", "", y};
+   RooProdPdf bkg{"bkg", "", {ex, uy}};
+
+   RooRealVar nsig{"nsig", "", 300., 0., 100000.};
+   RooRealVar nbkg{"nbkg", "", 700., 0., 100000.};
+
+   // The expected number of events is taken from the coefficients...
+   RooAddPdf coefModel{"coefModel", "", {sig, bkg}, {nsig, nbkg}};
+
+   // ...or from component pdfs where it doesn't depend on the observables...
+   RooExtendPdf esig{"esig", "", sig, nsig};
+   RooExtendPdf ebkg{"ebkg", "", bkg, nbkg};
+   RooAddPdf extModel{"extModel", "", {esig, ebkg}};
+
+   // ...or from component pdfs where it is an integral over the observables.
+   RooProduct fsig{"fsig", "", {gx, ey}};
+   RooProduct fbkg{"fbkg", "", {ex, uy}};
+   RooRealSumPdf ssig{"ssig", "", fsig, RooArgList{nsig}, true};
+   RooRealSumPdf sbkg{"sbkg", "", fbkg, RooArgList{nbkg}, true};
+   RooAddPdf sumModel{"sumModel", "", {ssig, sbkg}};
+
+   // A nested model where only the inner RooAddPdf has a reference
+   // normalization set: the outer one compiles temporary expected events
+   // functions of the components.
+   RooAddPdf inner{"inner", "", {sig, bkg}, {nsig, nbkg}};
+   inner.fixCoefNormalization(nsetXY);
+   RooRealVar nbkg2{"nbkg2", "", 200., 0., 100000.};
+   RooExtendPdf ebkg2{"ebkg2", "", bkg, nbkg2};
+   RooAddPdf nestedModel{"nestedModel", "", {inner, ebkg2}};
+
+   for (RooAddPdf *model : {&coefModel, &extModel, &sumModel, &nestedModel}) {
+      if (model != &nestedModel) {
+         model->fixCoefNormalization(nsetXY);
+      }
+
+      std::unique_ptr<RooAbsPdf> compiled{RooFit::Detail::compileForNormSet<RooAbsPdf>(*model, nsetX)};
+
+      RooArgList nodes;
+      compiled->treeNodeServerList(&nodes);
+      std::map<std::string, std::set<RooAbsArg const *>> variables;
+      for (RooAbsArg *node : nodes) {
+         if (dynamic_cast<RooRealVar const *>(node)) {
+            variables[node->GetName()].insert(node);
+         }
+         // This attribute is set when a server of the node gets deleted.
+         EXPECT_FALSE(node->getAttribute("ServerDied"))
+            << model->GetName() << ": the node " << node->GetName() << " refers to a deleted object";
+      }
+      EXPECT_EQ(variables.count("x"), 1u) << model->GetName();
+      EXPECT_EQ(variables.count("y"), 1u) << model->GetName();
+      for (auto const &item : variables) {
+         EXPECT_EQ(item.second.size(), 1u) << model->GetName() << ": different nodes with the name " << item.first;
       }
    }
 }
