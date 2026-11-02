@@ -3218,11 +3218,15 @@ int TSystem::CompileMacro(const char *filename, Option_t *opt,
 
       Long_t lib_time, file_time;
 
+      // The modification times have a resolution of one second: a script that
+      // was rewritten within the same second in which the library was built
+      // has the same time as the library, so only a strictly newer library is
+      // up to date (the dependencies below are checked the same way).
       if ((gSystem->GetPathInfo( library, nullptr, (Long_t*)nullptr, nullptr, &lib_time ) != 0) ||
           (gSystem->GetPathInfo( expFileName, nullptr, (Long_t*)nullptr, nullptr, &file_time ) == 0 &&
-          (lib_time < file_time))) {
+          (lib_time <= file_time))) {
 
-         // the library does not exist or is older than the script.
+         // the library does not exist or is not newer than the script.
          recompile = kTRUE;
          modified  = kTRUE;
 
