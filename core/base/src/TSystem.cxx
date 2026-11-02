@@ -2781,7 +2781,8 @@ static void R__WriteDependencyFile(const TString & build_loc, const TString &dep
 ///
 /// The possible options are:
 ///    - k : keep the shared library after the session end.
-///    - f : force recompilation.
+///    - f : force recompilation (skipped with a warning if the library is
+///          already loaded in this session, see below).
 ///    - g : compile with debug symbol
 ///    - O : optimized the code
 ///    - c : compile only, do not attempt to load the library.
@@ -2847,6 +2848,14 @@ static void R__WriteDependencyFile(const TString & build_loc, const TString &dep
 /// is always recompiled.  With '+' the shared library is recompiled only
 /// if it does not exist yet or the macro file is newer than the shared
 /// library.
+///
+/// Recompiling a script whose shared library is already loaded in the current
+/// session is not supported, because the library can not be reliably unloaded
+/// from the interpreter. If the script (or one of its dependencies) was
+/// modified after the library was loaded, CompileMacro reports an error and
+/// returns false; the loaded version stays in use and a new session is needed
+/// to use the modified script. Forcing the recompilation of an unmodified,
+/// already loaded script is skipped with a warning.
 ///
 /// Of course the + and ++ notation is supported in similar way for .x and .L.
 ///
@@ -3214,7 +3223,11 @@ int TSystem::CompileMacro(const char *filename, Option_t *opt,
    PrependPathName(depdir, depfilename);
    depfilename += "_" + extension + ".d";
 
-   if ( !recompile ) {
+   // Also when recompilation is forced, find out whether the script or its
+   // dependencies were modified: a library that is already loaded can only be
+   // kept if it is up to date (see below).
+   const Bool_t forceRecompile = recompile;
+   {
 
       Long_t lib_time, file_time;
 
@@ -3316,7 +3329,7 @@ int TSystem::CompileMacro(const char *filename, Option_t *opt,
             }
             delete [] line;
             fclose(depfile);
-            recompile = modified;
+            recompile = forceRecompile || modified;
 
          }
 
@@ -3363,29 +3376,33 @@ int TSystem::CompileMacro(const char *filename, Option_t *opt,
          return !gSystem->Load(library);
       }
 
-      if (withInfo) {
-         ::Info("ACLiC","%s script has already been compiled and loaded",
-                modified ? "modified" : "unmodified");
-      }
-
       if ( !recompile ) {
-         return kTRUE;
-      } else {
          if (withInfo) {
-            ::Info("ACLiC","it will be regenerated and reloaded!");
+            ::Info("ACLiC","unmodified script has already been compiled and loaded");
          }
-         if ( gInterpreter->UnloadFile( library.Data() ) != 0 ) {
-            // The library is being used. We can not unload it.
-            return kFALSE;
-         }
-         if (libinfo) {
-            fCompiled->Remove(libinfo);
-            delete libinfo;
-            libinfo = nullptr;
-         }
-         Unlink(library);
+         return kTRUE;
       }
 
+      // Recompiling the script would require unloading its library first, and
+      // code can not be reliably unloaded from the interpreter: declarations,
+      // template instantiations and objects of the rest of the session may
+      // still refer to it. Replacing a loaded library is therefore not
+      // supported; a modified script is an error, forcing the recompilation of
+      // an unmodified one is harmless and only skipped.
+      if (modified) {
+         ::Error("ACLiC",
+                 "%s (or a file it depends on) has been modified after its library %s was compiled and loaded into "
+                 "this session.\nRecompiling and reloading a script within the same session is not supported, the "
+                 "already loaded version stays in use.\nStart a new session to use the modified script.",
+                 expFileName.Data(), library.Data());
+         return kFALSE;
+      }
+      ::Warning("ACLiC",
+                "recompilation of %s was requested, but its library %s is already loaded into this session;\n"
+                "a loaded library can not be recompiled and reloaded, the already loaded (unmodified) version stays "
+                "in use.",
+                expFileName.Data(), library.Data());
+      return kTRUE;
    }
 
    TString libmapfilename = libname;

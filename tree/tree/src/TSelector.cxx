@@ -139,7 +139,15 @@ TSelector *TSelector::GetSelector(const char *filename)
       //Interpret/compile filename via Cling
       localname  = ".L ";
       localname += filename;
-      gROOT->ProcessLine(localname);
+      Int_t error = TInterpreter::kNoError;
+      gROOT->ProcessLine(localname, &error);
+      if (error != TInterpreter::kNoError) {
+         // Do not silently fall back to a previously loaded version of the
+         // selector class (e.g. when the selector was modified after being
+         // compiled and loaded, which ACLiC refuses to reload).
+         ::Error("TSelector::GetSelector", "failed to load the selector from file %s", filename);
+         return nullptr;
+      }
       fromFile = true;
    }
 

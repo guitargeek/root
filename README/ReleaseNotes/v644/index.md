@@ -34,6 +34,17 @@ After ROOT 6.44, the minimum may rise to 3.31 if an upgrade to LLVM 24 or later 
 
 ## Core
 
+* ACLiC no longer tries to recompile and reload a script whose shared library is already loaded in the current session,
+  which relied on unloading code from the interpreter and could fail or crash (e.g. for scripts instantiating
+  `ROOT::RDF::RResultPtr<T>`, see [#7199](https://github.com/root-project/root/issues/7199)). If the script or one of its
+  dependencies was modified after its library was loaded, `TSystem::CompileMacro` (and hence `.L script.C+`,
+  `.x script.C+`) now reports an error and returns `false`, leaving the loaded version in use; a new session is needed to
+  use the modified script. Forcing the recompilation of an unmodified, already loaded script (`.L script.C++`) is skipped
+  with a warning. A script rewritten within the same second in which its library was built is now also detected as
+  modified. Consequently, `TSelector::GetSelector` (and hence `TTree::Process("selector.C+")` and `TTree::Draw` with a
+  script) now fails with an error instead of silently using the previously loaded selector when the selector could not
+  be loaded.
+
 ## Histograms
 
 ## Math
