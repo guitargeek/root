@@ -116,6 +116,25 @@ template <typename T> int get(C<T> &c) { return c.fVal; }
    // inode of a removed one, inheriting its include guard state.
 }
 
+// After unloading the most recently loaded file, symbols that cling resolves
+// from the host process (through dlsym) were defined with the resource tracker
+// of the unloaded transaction. That fails with "Resource tracker became
+// defunct" and the lookup never returns, e.g. in ROOT::EnableThreadSafety().
+TEST(TClingLoadUnloadFile, HostSymbolLookupAfterUnload)
+{
+   const std::string header{"tclingloadunload_hostsym.h"};
+   {
+      std::ofstream f{header};
+      f << "inline int hostSymAfterUnload() { return 3; }\n";
+   }
+   EXPECT_EQ(gInterpreter->LoadFile(header.c_str()), 0) << "Failed to load " << header;
+   EXPECT_EQ(gInterpreter->Calc("hostSymAfterUnload()"), 3);
+   EXPECT_EQ(gInterpreter->UnloadFile(header.c_str()), 0) << "Failed to unload " << header;
+   // A symbol of the ROOT libraries that no interpreted code referenced so far.
+   EXPECT_NE(gInterpreter->FindSym("ROOT_TThread_Initialize"), nullptr);
+   // Not removed, see ImplicitFunctionTemplateSpecialization.
+}
+
 TEST(TClingLoadUnloadFile, ConcurrentLoadUnloadSameLib)
 {
    ROOT::EnableThreadSafety();

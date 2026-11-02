@@ -758,6 +758,7 @@ void IncrementalJIT::addModule(Transaction& T) {
   const Module *Unsafe = TSM.getModuleUnlocked();
   T.m_CompiledModule = Unsafe;
   m_CurrentProcessRT = ProcessRT;
+  m_LoadedTransactions.push_back(&T);
 
   if (Error Err = Jit->addIRModule(MainRT, std::move(TSM))) {
     logAllUnhandledErrors(std::move(Err), errs(),
@@ -774,6 +775,17 @@ llvm::Error IncrementalJIT::removeModule(const Transaction& T) {
 
   m_MainResourceTrackers.erase(&T);
   m_ProcessResourceTrackers.erase(&T);
+  llvm::erase(m_LoadedTransactions, &T);
+  // Symbols resolved from the host process from now on must not be defined
+  // with the resource tracker that is removed here: JITDylib::define() would
+  // fail with "Resource tracker became defunct" and the lookup would never
+  // complete. Hand over to the most recently added transaction still loaded.
+  if (m_CurrentProcessRT == ProcessRT) {
+    m_CurrentProcessRT =
+        m_LoadedTransactions.empty()
+            ? nullptr
+            : m_ProcessResourceTrackers[m_LoadedTransactions.back()];
+  }
   if (Error Err = MainRT->remove())
     return Err;
   if (Error Err = ProcessRT->remove())

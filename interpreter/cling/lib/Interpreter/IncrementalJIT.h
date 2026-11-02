@@ -11,6 +11,8 @@
 #define CLING_INCREMENTAL_JIT_H
 
 #include "llvm/ADT/FunctionExtras.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/ADT/StringSet.h"
 #include "llvm/ExecutionEngine/Orc/Core.h"
@@ -114,7 +116,12 @@ private:
   llvm::orc::SymbolMap m_InjectedSymbols;
   SharedAtomicFlag SkipHostProcessLookup;
   llvm::StringSet<> m_ForbidDlSymbols;
+  /// The resource tracker that symbols resolved from the host process get
+  /// defined with: the one of the most recently added transaction that is
+  /// still loaded.
   llvm::orc::ResourceTrackerSP m_CurrentProcessRT;
+  /// The transactions with a module in the JIT, in the order they were added.
+  llvm::SmallVector<const Transaction*, 16> m_LoadedTransactions;
 
   /// FIXME: If the relation between modules and transactions is a bijection, the
   /// mapping via module pointers here is unnecessary. The transaction should
