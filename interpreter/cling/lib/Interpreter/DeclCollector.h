@@ -11,6 +11,7 @@
 #define CLING_DECL_COLLECTOR_H
 
 #include "clang/AST/ASTConsumer.h"
+#include "clang/AST/ASTMutationListener.h"
 
 #include "ASTTransformer.h"
 
@@ -22,6 +23,8 @@ namespace clang {
   class CodeGenerator;
   class Decl;
   class DeclGroupRef;
+  class FunctionDecl;
+  class FunctionTemplateDecl;
   class Preprocessor;
   class Token;
 }
@@ -40,7 +43,12 @@ namespace cling {
   /// cling::DeclCollector is responsible for appending all the declarations
   /// seen by clang.
   ///
-  class DeclCollector : public clang::ASTConsumer {
+  /// As clang::ASTMutationListener it also learns about the declarations
+  /// that clang::Sema creates implicitly without ever passing them to the
+  /// clang::ASTConsumer, so that they can be unloaded with their transaction.
+  ///
+  class DeclCollector : public clang::ASTConsumer,
+                        public clang::ASTMutationListener {
     /// \brief PPCallbacks overrides/ Macro support
     class PPAdapter;
 
@@ -101,6 +109,14 @@ namespace cling {
     void HandleTranslationUnit(clang::ASTContext& Ctx) final;
     void HandleCXXImplicitFunctionInstantiation(clang::FunctionDecl *D) final;
     void HandleCXXStaticMemberVarInstantiation(clang::VarDecl *D) final;
+    clang::ASTMutationListener* GetASTMutationListener() final { return this; }
+    /// \}
+
+    /// \{
+    /// \name ASTMutationListener overrides
+
+    void AddedCXXTemplateSpecialization(const clang::FunctionTemplateDecl* FTD,
+                                        const clang::FunctionDecl* FD) final;
     /// \}
 
     /// \{

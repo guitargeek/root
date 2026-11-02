@@ -65,6 +65,17 @@ namespace cling {
       return Visit(D);
     }
 
+    ///\brief Unloads a function template specialization that clang::Sema
+    /// created implicitly and never handed to the clang::ASTConsumer, see
+    /// Transaction::getImplicitFunctionTemplateSpecs(). Does nothing if the
+    /// specialization is not registered with its template (any more), e.g.
+    /// because it was unloaded together with its instantiated definition, or
+    /// because it is a redeclaration that is unloaded with its own context.
+    ///\param[in] FD - The specialization to unload.
+    ///\returns true on success.
+    ///
+    bool UnloadImplicitFunctionTemplateSpec(clang::FunctionDecl* FD);
+
     ///\brief If it falls back in the base class just remove the declaration
     /// only from the declaration context.
     /// @param[in] D - The declaration to be removed.

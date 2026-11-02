@@ -39,6 +39,8 @@ namespace cling {
     cling::IncrementalExecutor* m_Exe;
 
     bool unloadDeclarations(Transaction* T, DeclUnloader& DeclU);
+    bool unloadImplicitFunctionTemplateSpecs(Transaction* T,
+                                             DeclUnloader& DeclU);
     bool unloadDeserializedDeclarations(Transaction* T,
                                         DeclUnloader& DeclU);
     bool unloadFromPreprocessor(Transaction* T, DeclUnloader& DeclU);

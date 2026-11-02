@@ -7098,6 +7098,9 @@ void TCling::UpdateListsOnUnloaded(const cling::Transaction &T)
       for (auto &D : I->m_DGR)
          InvalidateCachedDecl(Lists, D);
    }
+
+   for (const clang::FunctionDecl *FD : T.getImplicitFunctionTemplateSpecs())
+      InvalidateCachedDecl(Lists, FD);
 }
 
 ///\brief Invalidate cached TCling information for the given global declaration.

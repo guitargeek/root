@@ -365,6 +365,21 @@ namespace {
           ->getCommonPtr()
           ->Specializations;
     }
+    ///\brief Whether `spec' is the specialization registered with `self' for
+    /// its template arguments. Unlike FunctionTemplateDecl::findSpecialization
+    /// this does not load lazy specializations from external AST sources.
+    static bool isRegisteredSpecialization(FunctionTemplateDecl* self,
+                                           FunctionDecl* spec) {
+      assert(self && spec && "Cannot be null!");
+      FunctionTemplateSpecializationInfo* Info =
+          spec->getTemplateSpecializationInfo();
+      assert(Info && "Not a function template specialization!");
+      llvm::FoldingSetNodeID ID;
+      Info->Profile(ID);
+      void* InsertPos = nullptr;
+      return getSpecializations(self).FindNodeOrInsertPos(ID, InsertPos) ==
+             Info;
+    }
     static void removeSpecialization(FunctionTemplateDecl* self,
                                      const FunctionDecl* spec) {
       assert(self && spec && "Cannot be null!");
@@ -759,6 +774,25 @@ namespace cling {
 
   bool DeclUnloader::VisitFunctionDecl(FunctionDecl* FD) {
     return VisitFunctionDecl(FD, /*RemoveSpec=*/true);
+  }
+
+  bool DeclUnloader::UnloadImplicitFunctionTemplateSpec(FunctionDecl* FD) {
+    if (FD->isFromASTFile())
+      return true;
+    FunctionTemplateSpecializationInfo* Info =
+        FD->getTemplateSpecializationInfo();
+    if (!Info)
+      return true;
+    // Only the canonical declaration of a specialization is registered with
+    // the template. A redeclaration (an explicit specialization or a friend
+    // declaration) is unloaded with its own declaration context, and a
+    // specialization whose definition got instantiated was already unloaded
+    // through the transaction's declarations - in both cases there is nothing
+    // left to do here.
+    if (!FunctionTemplateDeclExt::isRegisteredSpecialization(
+            Info->getTemplate(), FD))
+      return true;
+    return VisitFunctionDecl(FD);
   }
 
   bool DeclUnloader::VisitCXXConstructorDecl(CXXConstructorDecl* CXXCtor) {

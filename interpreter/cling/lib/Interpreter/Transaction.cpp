@@ -344,6 +344,16 @@ namespace cling {
       I->print(Out, Policy, Indent, PrintInstantiation, "Deserialized");
     }
 
+    for (const clang::FunctionDecl* FD : m_ImplicitFunctionTemplateSpecs) {
+      Out.changeColor(llvm::raw_ostream::RED);
+      Out << "ImplicitFunctionTemplateSpecialization";
+      Out.changeColor(llvm::raw_ostream::GREEN);
+      Out << " <- ";
+      Out.resetColor();
+      FD->print(Out, Policy, Indent, PrintInstantiation);
+      Out << '\n';
+    }
+
     for (Transaction::const_reverse_macros_iterator MI = rmacros_begin(),
            ME = rmacros_end(); MI != ME; ++MI) {
       MI->print(Out, m_Sema.getPreprocessor());

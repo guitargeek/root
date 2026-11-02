@@ -108,6 +108,10 @@ namespace cling {
                             clang::Preprocessor& PP) {
     m_IncrParser = IncrParser;
     m_Consumer = std::move(Consumer);
+    // GetASTMutationListener() returns the DeclCollector itself and does not
+    // forward to the wrapped consumer.
+    assert((!m_Consumer || !m_Consumer->GetASTMutationListener()) &&
+           "The wrapped consumer's ASTMutationListener is not forwarded!");
     PP.addPPCallbacks(std::unique_ptr<PPCallbacks>(new PPAdapter(this)));
   }
 
@@ -318,6 +322,25 @@ namespace cling {
         && (!comesFromASTReader(DeclGroupRef(D))
             || !shouldIgnore(D)))
     m_Consumer->HandleCXXImplicitFunctionInstantiation(D);
+  }
+
+  void DeclCollector::AddedCXXTemplateSpecialization(
+      const FunctionTemplateDecl* /*FTD*/, const FunctionDecl* FD) {
+    // Sema registers the specializations it creates implicitly - as the result
+    // of template argument deduction, or of a friend declaration naming a
+    // specialization - with their template, but only hands them to the
+    // ASTConsumer if their definition gets instantiated. Remember them, so that
+    // unloading the transaction can unregister them again: a stale
+    // specialization whose signature mentions unloaded declarations breaks
+    // later re-instantiations. Specializations deserialized from an AST file
+    // are owned by that file and never unloaded.
+    if (!m_CurTransaction || FD->isFromASTFile())
+      return;
+    if (m_CurTransaction->getState() != Transaction::kCollecting &&
+        m_CurTransaction->getState() != Transaction::kCompleted)
+      return;
+    m_CurTransaction->addImplicitFunctionTemplateSpec(
+        const_cast<FunctionDecl*>(FD));
   }
 
   void DeclCollector::HandleCXXStaticMemberVarInstantiation(VarDecl *D) {

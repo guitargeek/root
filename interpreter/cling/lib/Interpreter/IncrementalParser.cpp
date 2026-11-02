@@ -335,6 +335,13 @@ namespace cling {
     // Initialize the DeclCollector and add callbacks keeping track of macros.
     m_Consumer->Setup(this, std::move(WrappedConsumer), m_CI->getPreprocessor());
 
+    // The ASTContext only learns about the consumer's ASTMutationListener when
+    // an ASTReader is created (CompilerInstance::createASTReader). Install it
+    // here, so that the DeclCollector also sees the implicitly created
+    // declarations when neither modules nor a PCH are in use.
+    m_CI->getASTContext().setASTMutationListener(
+        m_CI->getASTConsumer().GetASTMutationListener());
+
     m_DiagConsumer.reset(new FilteringDiagConsumer(Diag, false));
 
     initializeVirtualFile();

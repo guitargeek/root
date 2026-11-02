@@ -15,6 +15,7 @@
 #include "clang/AST/DeclGroup.h"
 #include "clang/Basic/SourceLocation.h"
 
+#include "llvm/ADT/ArrayRef.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/IR/Module.h"
@@ -126,6 +127,15 @@ namespace cling {
     /// either from the PCH or the PCM.
     ///
     DeclQueue m_DeserializedDeclQueue;
+
+    ///\brief Function template specializations that clang::Sema created
+    /// implicitly while the transaction was collected - as the result of
+    /// template argument deduction, or of a friend declaration naming a
+    /// specialization - and never handed to the clang::ASTConsumer. They are
+    /// only registered with their template, and have to be unregistered again
+    /// when the transaction is unloaded.
+    ///
+    llvm::SmallVector<clang::FunctionDecl*, 8> m_ImplicitFunctionTemplateSpecs;
 
     ///\brief List of nested transactions if any.
     ///
@@ -475,11 +485,27 @@ namespace cling {
     ///\brief Appends the declaration of a macro.
     void append(MacroDirectiveInfo MDE);
 
+    ///\brief Records a function template specialization that clang::Sema
+    /// created implicitly, see m_ImplicitFunctionTemplateSpecs.
+    ///
+    void addImplicitFunctionTemplateSpec(clang::FunctionDecl* FD) {
+      m_ImplicitFunctionTemplateSpecs.push_back(FD);
+    }
+
+    ///\brief The function template specializations that clang::Sema created
+    /// implicitly while the transaction was collected, in creation order.
+    ///
+    llvm::ArrayRef<clang::FunctionDecl*>
+    getImplicitFunctionTemplateSpecs() const {
+      return m_ImplicitFunctionTemplateSpecs;
+    }
+
     ///\brief Clears all declarations in the transaction.
     ///
     void clear() {
       m_DeclQueue.clear();
       m_DeserializedDeclQueue.clear();
+      m_ImplicitFunctionTemplateSpecs.clear();
       if (m_NestedTransactions)
         m_NestedTransactions->clear();
     }

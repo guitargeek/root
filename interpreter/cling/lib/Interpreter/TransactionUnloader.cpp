@@ -85,6 +85,19 @@ namespace cling {
     return Successful;
   }
 
+  bool TransactionUnloader::unloadImplicitFunctionTemplateSpecs(
+      Transaction* T, DeclUnloader& DeclU) {
+    bool Successful = true;
+    llvm::ArrayRef<FunctionDecl*> Specs = T->getImplicitFunctionTemplateSpecs();
+    for (auto I = Specs.rbegin(), E = Specs.rend(); I != E; ++I) {
+      Successful = DeclU.UnloadImplicitFunctionTemplateSpec(*I) && Successful;
+#ifndef NDEBUG
+      assert(Successful && "Cannot handle that yet!");
+#endif
+    }
+    return Successful;
+  }
+
   bool TransactionUnloader::unloadDeserializedDeclarations(Transaction* T,
                                                    DeclUnloader& DeclU) {
     //FIXME: Terrible hack, we *must* get rid of parseForModule by implementing
@@ -146,6 +159,7 @@ namespace cling {
     DeclUnloader DeclU(m_Sema, m_CodeGen, T);
     Successful = unloadDeclarations(T, DeclU) && Successful;
     Successful = unloadDeserializedDeclarations(T, DeclU) && Successful;
+    Successful = unloadImplicitFunctionTemplateSpecs(T, DeclU) && Successful;
     Successful = unloadFromPreprocessor(T, DeclU) && Successful;
 
 #ifndef NDEBUG
