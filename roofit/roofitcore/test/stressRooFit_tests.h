@@ -945,10 +945,11 @@ public:
    {
    }
 
-   bool isTestAvailable() override
-   {
-      return !useCodegenBackend();
-   }
+   // Not with codegen: the static TMinuit instance keeps the error definition
+   // of this fit, so the next fit with as many parameters (test 14) starts
+   // with twice the step size if it uses the analytic gradient, and fails on
+   // some platforms.
+   bool isTestAvailable() override { return !useCodegenBackend(); }
 
    double ctol() override { return 1e-2; } // Account for difficult shape of Landau distribution
 
