@@ -47,6 +47,42 @@ namespace cling {
     // whether we need to do so here too or whether we need to also see the
     // "on-going" semantic information ... For now, we leave Sema untouched.
     clang::Preprocessor::CleanupAndRestoreCacheRAII fCleanupRAII;
+    // The lookup buffer is entered like an #include, so the Preprocessor
+    // notifies its PPCallbacks with EnterFile (Sema uses that to push onto
+    // its include-tracking stacks). The matching ExitFile is only emitted by
+    // Preprocessor::HandleEndOfFile when there is a lexer to return to, but
+    // fCleanupRAII took that lexer away, so it never fires: Sema's stacks
+    // (SemaPPCallbacks::IncludeStack, Sema::AlignPackIncludeStack) would grow
+    // on every lookup. Emit it ourselves once the buffer has been left, i.e.
+    // after ResetParserState (which skips to the end of the buffer) and
+    // before fCleanupRAII restores the state of the enclosing parse.
+    struct ExitFileNotifier {
+      clang::Preprocessor& PP;
+      clang::FileID FID;
+      clang::SourceLocation IncludeLoc;
+      ~ExitFileNotifier() {
+        if (FID.isInvalid())
+          return;
+        clang::PPCallbacks* Callbacks = PP.getPPCallbacks();
+        if (!Callbacks)
+          return;
+        // HandleEndOfFile only skips the notification when the lexer to
+        // return to is null; if the buffer was never fully consumed (nested
+        // lookup), its lexer is still the current one. In any other situation
+        // the Preprocessor already did the notification.
+        clang::PreprocessorLexer* CurLexer = PP.getCurrentLexer();
+        if (CurLexer && CurLexer->getFileID() != FID)
+          return;
+        // Sema may diagnose the "included file" on exit (e.g. a #pragma pack
+        // in effect during the lookup); that makes no sense for a lookup.
+        clang::DiagnosticsEngine& Diags = PP.getDiagnostics();
+        bool OldSuppressAllDiagnostics = Diags.getSuppressAllDiagnostics();
+        Diags.setSuppressAllDiagnostics(true);
+        Callbacks->FileChanged(IncludeLoc, clang::PPCallbacks::ExitFile,
+                               clang::SrcMgr::C_User, FID);
+        Diags.setSuppressAllDiagnostics(OldSuppressAllDiagnostics);
+      }
+    } fExitFileNotifier;
     clang::Parser::ParserCurTokRestoreRAII fSavedCurToken;
     ParserStateRAII ResetParserState;
     clang::Sema::SFINAETrap fSFINAETrap;
@@ -58,6 +94,7 @@ namespace cling {
                      LookupHelper::DiagSetting diagOnOff)
         : m_LH(LH), SaveIsRecursivelyRunning(LH.IsRecursivelyRunning),
           fCleanupRAII(LH.m_Parser->getPreprocessor()),
+          fExitFileNotifier{LH.m_Parser->getPreprocessor(), {}, {}},
           fSavedCurToken(*LH.m_Parser),
           ResetParserState(*LH.m_Parser,
                            !LH.IsRecursivelyRunning /*skipToEOF*/),
@@ -147,6 +184,8 @@ namespace cling {
     //  Note: To switch back to the main file we must consume an eof token.
     //
     PP.EnterSourceFile(FID, /*DirLookup*/0, NewLoc);
+    fExitFileNotifier.FID = FID;
+    fExitFileNotifier.IncludeLoc = NewLoc;
     PP.Lex(const_cast<Token&>(P.getCurToken()));
   }
 

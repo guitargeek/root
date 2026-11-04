@@ -529,3 +529,31 @@ TEST_F(TClingTests, TClassByCtorName)
    gInterpreter->GetInterpreterTypeName(wrongName, classInterpreterName);
    EXPECT_STREQ(classInterpreterName.c_str(), "");
 }
+
+// Regression test for https://github.com/root-project/root/issues/23978:
+// a name lookup makes cling parse the name from a buffer that is entered like
+// an #include. The matching "exit file" notification was missing, so Sema's
+// stack of #pragma pack states at #includes kept one stale entry per lookup
+// and grew without bound. A stale entry is observable when the lookup happens
+// while an input is being parsed: on exit, the input then pops the stale entry
+// instead of its own and warns that the alignment was modified.
+static int LookupInAutoLoadCallback23978(const char *)
+{
+   gInterpreter->CheckClassTemplate("NoSuchClassTemplate23978");
+   return 0;
+}
+
+TEST_F(TClingTests, LookupDoesNotLeakPragmaPackIncludeState)
+{
+   // Declaring a variable looks its name up, which goes through autoloading,
+   // from where we run the lookup. Declare() would suspend autoloading, so the
+   // code goes through ProcessLine().
+   void *prevCallback = gInterpreter->SetAutoLoadCallBack((void *)&LookupInAutoLoadCallback23978);
+
+   ROOT::TestSupport::CheckDiagsRAII diags; // any diagnostic fails the test
+   gInterpreter->ProcessLine("#pragma pack(1)\n"
+                             "int gPragmaPackState23978;\n"
+                             "#pragma pack()\n");
+
+   gInterpreter->SetAutoLoadCallBack(prevCallback);
+}
