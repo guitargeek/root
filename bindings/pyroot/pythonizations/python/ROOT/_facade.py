@@ -215,12 +215,26 @@ class ROOTFacade(types.ModuleType):
         if hasattr(self._cppyy.gbl, name):
             return getattr(self._cppyy.gbl, name)
         elif hasattr(self._cppyy.gbl.ROOT, name):
-            return getattr(self._cppyy.gbl.ROOT, name)
+            res = getattr(self._cppyy.gbl.ROOT, name)
+            # cppyy only caches successful lookups, so without caching here
+            # every access to e.g. ROOT.Math would repeat the failed lookup
+            # of ::Math, which is expensive (the name is parsed by the
+            # interpreter) and permanently allocates memory (#23978). Only
+            # namespaces and classes are cached: the value of a C++ global
+            # must be read anew on each access.
+            if isinstance(res, type):
+                self.__dict__[name] = res
+            return res
         else:
             res = self.gROOT.FindObject(name)
             if res:
                 return res
         raise AttributeError("Failed to get attribute {} from ROOT".format(name))
+
+    def _fallback_setattr(self, name, val):
+        # Don't let a value cached by _fallback_getattr shadow the new one
+        self.__dict__.pop(name, None)
+        setattr(self._cppyy.gbl, name, val)
 
     def _finalSetup(self):
         """
@@ -294,7 +308,7 @@ class ROOTFacade(types.ModuleType):
 
         # Redirect lookups to cppyy's global namespace
         self.__class__.__getattr__ = self._fallback_getattr
-        self.__class__.__setattr__ = lambda self, name, val: setattr(self._cppyy.gbl, name, val)
+        self.__class__.__setattr__ = self._fallback_setattr
 
         # Run rootlogon if exists
         self._run_rootlogon()
