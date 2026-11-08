@@ -428,8 +428,8 @@ Func getDispatchedFunc(std::string const &funcName, RooAbsArg const &arg)
 
    // Can probably done with CppInterop in the future to avoid string manipulation.
    std::stringstream cmd;
-   cmd << "&RooFit::Experimental::Caller_" << funcName << "<" << tclass->GetName() << ">::call;";
-   auto func = reinterpret_cast<Func>(gInterpreter->ProcessLine(cmd.str().c_str()));
+   cmd << "&RooFit::Experimental::Caller_" << funcName << "<" << tclass->GetName() << ">::call";
+   auto func = reinterpret_cast<Func>(gInterpreter->Calc(cmd.str().c_str()));
    dispatchMap[tclass] = func;
    return func;
 }
