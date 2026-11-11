@@ -3,6 +3,8 @@
 
 #include <array>
 #include <iostream>
+#include <limits>
+#include <numeric>
 #include <vector>
 #include <string>
 #include <cstring>
@@ -194,6 +196,42 @@ void testPlane()
         << endl;
 }
 
+bool testMedian()
+{
+   // The two central elements must not be added in the integer type of the array
+   const Int_t imax = std::numeric_limits<Int_t>::max();
+   const Int_t ia[2] = {imax, imax - 2};
+   const UInt_t ua[2] = {4000000000u, 4000000002u};
+   const Double_t w[2] = {1, 1};
+   bool failure = TMath::Median(2, ia) != imax - 1. || TMath::Median(2, ia, w) != imax - 1. ||
+                  TMath::Median(2, ua) != 4000000001. || TMath::Median(2, ua, w) != 4000000001.;
+
+   // ... nor be rounded to double before taking their mean
+   const Long64_t la[2] = {1, 9007199254740993LL}; // 2^53 + 1
+   const Long64_t neg[2] = {-3, 2};
+   const Float_t fa[2] = {16777216.f, 16777218.f};
+   failure |= TMath::Median(2, la) != 4503599627370497. || TMath::Median(2, la, w) != 4503599627370497. ||
+              TMath::Median(2, neg) != -0.5 || TMath::Median(2, neg, w) != -0.5 || TMath::Median(2, fa) != 16777217.;
+
+   // Odd number of elements, and more elements than fit in the index buffer on the stack
+   const Int_t odd[3] = {5, 1, 3};
+   vector<Int_t> many(102);
+   std::iota(many.begin(), many.end(), 0);
+   const vector<Double_t> wmany(many.size(), 1.);
+   failure |= TMath::Median(3, odd) != 3 || TMath::Median(many.size(), many.data()) != 50.5 ||
+              TMath::Median(many.size(), many.data(), wmany.data()) != 50.5;
+
+   // Weights that are not finite, or whose sum is not, are rejected like negative ones
+   const Double_t wnan[2] = {TMath::QuietNaN(), 1};
+   const Double_t winf[2] = {TMath::Infinity(), 1};
+   const Double_t wmax[2] = {1e308, 1e308};
+   failure |= TMath::Median(2, ia, wnan) != 0 || TMath::Median(2, ia, winf) != 0 || TMath::Median(2, ia, wmax) != 0;
+
+   if (failure)
+      Error("testMedian", "Unexpected result for TMath::Median");
+   return failure;
+}
+
 void testBreitWignerRelativistic()
 {
   Double_t median = 5000;
@@ -301,6 +339,10 @@ int main()
    failure |= testArrayDerivatives<Double_t>();
    failure |= testArrayDerivatives<Long_t>();
    failure |= testArrayDerivatives<Long64_t>();
+
+   cout << "\nMedian tests: " << endl;
+
+   failure |= testMedian();
 
    cout << "\nIterator functions tests: " << endl;
 

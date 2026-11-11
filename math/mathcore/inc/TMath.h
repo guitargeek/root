@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <type_traits>
 #include <cmath>
 #include <vector>
 
@@ -1370,7 +1371,7 @@ template <typename T> Bool_t TMath::IsInside(T xp, T yp, Int_t np, T *x, T *y)
 /// When n is odd or n > 1000, the median is kth element k = (n + 1) / 2.
 /// when n is even and n < 1000the median is a mean of the elements k = n/2 and k = n/2 + 1.
 ///
-/// If the weights are supplied (w not 0) all weights must be >= 0
+/// If the weights are supplied (w not 0) all weights must be finite and >= 0
 ///
 /// If work is supplied, it is used to store the sorting index and assumed to be
 /// >= n . If work=0, local storage is used, either on the stack if n < kWorkMax
@@ -1382,6 +1383,16 @@ template <typename T> Double_t TMath::Median(Long64_t n, const T *a,  const Doub
    const Int_t kWorkMax = 100;
 
    if (n <= 0 || !a) return 0;
+
+   // Mean of the two central elements. Integers are averaged before the conversion
+   // to double, as their sum can overflow and they can be too large for a double.
+   auto midpoint = [](T lo, T hi) -> Double_t {
+      if constexpr (std::is_integral<T>::value)
+         return Double_t((lo >> 1) + (hi >> 1) + (lo & hi & 1)) + (((lo ^ hi) & 1) ? 0.5 : 0.);
+      else
+         return 0.5 * (Double_t(lo) + Double_t(hi));
+   };
+
    Bool_t isAllocated = kFALSE;
    Double_t median;
    Long64_t *ind;
@@ -1400,12 +1411,17 @@ template <typename T> Double_t TMath::Median(Long64_t n, const T *a,  const Doub
    if (w) {
       Double_t sumTot2 = 0;
       for (Int_t j = 0; j < n; j++) {
-         if (w[j] < 0) {
-            ::Error("TMath::Median","w[%d] = %.4e < 0 ?!",j,w[j]);
+         if (!std::isfinite(w[j]) || w[j] < 0) {
+            ::Error("TMath::Median", "w[%d] = %.4e is negative or not finite", j, w[j]);
             if (isAllocated)  delete [] ind;
             return 0;
          }
          sumTot2 += w[j];
+      }
+      if (!std::isfinite(sumTot2)) {
+         ::Error("TMath::Median", "The sum of weights is not finite");
+         if (isAllocated)  delete [] ind;
+         return 0;
       }
 
       sumTot2 /= 2.;
@@ -1426,14 +1442,14 @@ template <typename T> Double_t TMath::Median(Long64_t n, const T *a,  const Doub
          if (sum <= sumTot2) break;
       }
 
-      median = 0.5*(a[ind[jl]]+a[ind[jh]]);
+      median = midpoint(a[ind[jl]], a[ind[jh]]);
 
    } else {
 
       if (n%2 == 1)
          median = KOrdStat(n, a,n/2, ind);
       else {
-         median = 0.5*(KOrdStat(n, a, n/2 -1, ind)+KOrdStat(n, a, n/2, ind));
+         median = midpoint(KOrdStat(n, a, n / 2 - 1, ind), KOrdStat(n, a, n / 2, ind));
       }
    }
 
