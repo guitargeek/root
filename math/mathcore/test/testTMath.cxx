@@ -309,6 +309,116 @@ void testHalfSampleMode()
    R__ASSERT(TMath::ModeHalfSample(testdata7_n, testdata7, weightdata7) == -1);
 }
 
+template <typename T>
+bool testMovingFunctions()
+{
+   const Long64_t n = 6;
+   const T a[n] = {1, 2, 4, 8, 16, 32};
+   const Double_t w[n] = {1, 0, 1, 0, 1, 0};
+   const Double_t untouched = -1;
+   bool failure = false;
+
+   using Func_t = void (*)(Long64_t, const T *, Long64_t, Double_t *, const Double_t *);
+   auto check = [&](const char *what, Func_t func, Long64_t k, const Double_t *weights,
+                    const vector<Double_t> &expected) {
+      vector<Double_t> out(n, untouched);
+      func(n, a, k, out.data(), weights);
+      for (Long64_t i = 0; i < n; ++i) {
+         const bool bothNaN = std::isnan(out[i]) && std::isnan(expected[i]);
+         if (!bothNaN && !(std::abs(out[i] - expected[i]) <= 1e-12)) {
+            Error("testMovingFunctions", "Unexpected result for %s, k = %lld at i = %lld", what, k, i);
+            failure = true;
+         }
+      }
+   };
+
+   // Odd window: centred on each element and truncated at the edges
+   check("MovMean", TMath::MovMean, 3, nullptr, {1.5, 7. / 3, 14. / 3, 28. / 3, 56. / 3, 24});
+   check("MovMedian", TMath::MovMedian, 3, nullptr, {1.5, 2, 4, 8, 16, 24});
+   // Even window: two elements to the left, one to the right
+   check("MovMean", TMath::MovMean, 4, nullptr, {1.5, 7. / 3, 3.75, 7.5, 15, 56. / 3});
+   check("MovMedian", TMath::MovMedian, 4, nullptr, {1.5, 2, 3, 6, 12, 16});
+   // Trivial window and window larger than the array
+   check("MovMean", TMath::MovMean, 1, nullptr, {1, 2, 4, 8, 16, 32});
+   check("MovMedian", TMath::MovMedian, 1, nullptr, {1, 2, 4, 8, 16, 32});
+   check("MovMean", TMath::MovMean, 100, nullptr, vector<Double_t>(n, 10.5));
+   check("MovMedian", TMath::MovMedian, 100, nullptr, vector<Double_t>(n, 6));
+   // The weights must follow the window
+   check("weighted MovMean", TMath::MovMean, 3, w, {1, 2.5, 4, 10, 16, 16});
+   check("weighted MovMedian", TMath::MovMedian, 3, w, {1, 2.5, 4, 10, 16, 16});
+   // A window without any weight has no defined mean or median
+   const Double_t nan = TMath::QuietNaN();
+   const Double_t wzero[n] = {1, 0, 0, 0, 1, 1};
+   check("zero-weight MovMean", TMath::MovMean, 3, wzero, {1, 1, nan, 16, 24, 24});
+   check("zero-weight MovMedian", TMath::MovMedian, 3, wzero, {1, 1, nan, 16, 24, 24});
+   // Invalid window lengths or weights: the output must be left untouched
+   const Double_t wneg[n] = {1, 1, 1, -1, 1, 1};
+   const Double_t wnan[n] = {1, 1, 1, 1, 1, nan};
+   const Double_t winf[n] = {1, TMath::Infinity(), 1, 1, 1, 1};
+   const Double_t wmax[n] = {1e308, 1, 1, 1, 1, 1e308};
+   check("MovMean", TMath::MovMean, 0, nullptr, vector<Double_t>(n, untouched));
+   check("MovMedian", TMath::MovMedian, -1, nullptr, vector<Double_t>(n, untouched));
+   check("negative-weight MovMean", TMath::MovMean, 3, wneg, vector<Double_t>(n, untouched));
+   check("negative-weight MovMedian", TMath::MovMedian, 3, wneg, vector<Double_t>(n, untouched));
+   check("NaN-weight MovMean", TMath::MovMean, 3, wnan, vector<Double_t>(n, untouched));
+   check("NaN-weight MovMedian", TMath::MovMedian, 3, wnan, vector<Double_t>(n, untouched));
+   check("infinite-weight MovMean", TMath::MovMean, 3, winf, vector<Double_t>(n, untouched));
+   check("infinite-weight MovMedian", TMath::MovMedian, 3, winf, vector<Double_t>(n, untouched));
+   check("overflowing-weight MovMean", TMath::MovMean, 3, wmax, vector<Double_t>(n, untouched));
+   check("overflowing-weight MovMedian", TMath::MovMedian, 3, wmax, vector<Double_t>(n, untouched));
+
+   return failure;
+}
+
+bool testMovingEdgeCases()
+{
+   bool failure = false;
+   const Double_t a[2] = {3, 5};
+   Double_t out[2] = {-1, -1};
+
+   // Nothing to do for an empty array, and null pointers are rejected
+   TMath::MovMean(0, a, 3, out);
+   TMath::MovMedian(0, a, 3, out);
+   TMath::MovMean<Double_t>(2, nullptr, 3, out);
+   TMath::MovMedian<Double_t>(2, nullptr, 3, out);
+   TMath::MovMean(2, a, 3, nullptr);
+   TMath::MovMedian(2, a, 3, nullptr);
+   failure |= out[0] != -1 || out[1] != -1;
+
+   // Single element
+   TMath::MovMean(1, a, 3, out);
+   TMath::MovMedian(1, a, 3, out + 1);
+   failure |= out[0] != 3 || out[1] != 3;
+
+   // Windows with more elements than fit in the index buffer of TMath::Median on the stack
+   const Long64_t n = 300;
+   vector<Double_t> many(n), mean(n), median(n);
+   std::iota(many.begin(), many.end(), 0.);
+   TMath::MovMean(n, many.data(), 201, mean.data());
+   TMath::MovMedian(n, many.data(), 201, median.data());
+   failure |= mean[0] != 50 || median[0] != 50 || mean[150] != 150 || median[150] != 150 || mean[299] != 249 ||
+              median[299] != 249;
+
+   if (failure)
+      Error("testMovingEdgeCases", "Unexpected result for TMath::MovMean or TMath::MovMedian");
+   return failure;
+}
+
+bool testMode()
+{
+   const int a[6] = {3, 3, 1, 2, 1, 1};
+   const int tie[4] = {5, 5, 2, 2}; // the smallest of the most frequent values wins
+   const double d[5] = {0.5, -1.5, 0.5, 2., -1.5};
+   const Long64_t big[3] = {9007199254740993LL, 1, 9007199254740993LL}; // not representable as double
+
+   const bool failure = TMath::Mode(6, a) != 1 || TMath::Mode(4, tie) != 2 || TMath::Mode(1, a) != 3 ||
+                        TMath::Mode(5, d) != -1.5 || TMath::Mode(3, big) != 9007199254740993LL ||
+                        TMath::Mode(0, a) != 0;
+   if (failure)
+      Error("testMode", "Unexpected result for TMath::Mode");
+   return failure;
+}
+
 int main()
 {
    // TODO: Warning, many tests don't yet return any success or failure information,
@@ -371,6 +481,20 @@ int main()
 
    cout << "\nHalfSampleMode tests: " << endl;
    testHalfSampleMode();
+
+   cout << "\nMoving mean and median tests: " << endl;
+
+   failure |= testMovingFunctions<Short_t>();
+   failure |= testMovingFunctions<Int_t>();
+   failure |= testMovingFunctions<UInt_t>();
+   failure |= testMovingFunctions<Float_t>();
+   failure |= testMovingFunctions<Double_t>();
+   failure |= testMovingFunctions<Long64_t>();
+   failure |= testMovingEdgeCases();
+
+   cout << "\nMode tests: " << endl;
+
+   failure |= testMode();
 
    return failure ? 1 : 0;
 }

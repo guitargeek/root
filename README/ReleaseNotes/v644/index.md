@@ -42,6 +42,8 @@ After ROOT 6.44, the minimum may rise to 3.31 if an upgrade to LLVM 24 or later 
 
 ## Math
 
+- New functions `TMath::MovMean` and `TMath::MovMedian` compute the (optionally weighted) moving mean and median of an array over a sliding window, and `TMath::Mode` returns the most frequent value of an array.
+
 ## RooFit
 
 ## Graphics and GUI

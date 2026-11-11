@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <type_traits>
 #include <cmath>
 #include <vector>
@@ -521,7 +522,7 @@ struct Limits {
    /////////////////////////////////////////////////////////////////////////////
    // Statistics over arrays
 
-   // Mean, Geometric Mean, Median, RMS(sigma), ModeHalfSample
+   // Mean, Geometric Mean, Median, RMS(sigma), ModeHalfSample, Mode
 
    template <typename T> Double_t Mean(Long64_t n, const T *a, const Double_t *w=nullptr);
    template <typename Iterator> Double_t Mean(Iterator first, Iterator last);
@@ -540,6 +541,11 @@ struct Limits {
 
    template <typename T> Double_t Median(Long64_t n, const T *a, const Double_t *w=nullptr, Long64_t *work=nullptr);
    template <typename T> Double_t ModeHalfSample(Long64_t n, const T *a, const Double_t *w = nullptr);
+   template <typename T> T Mode(Long64_t n, const T *a);
+
+   // Moving mean and median over a sliding window of length k
+   template <typename T> void MovMean(Long64_t n, const T *a, Long64_t k, Double_t *out, const Double_t *w = nullptr);
+   template <typename T> void MovMedian(Long64_t n, const T *a, Long64_t k, Double_t *out, const Double_t *w = nullptr);
 
    //k-th order statistic
    template <class Element, typename Size> Element KOrdStat(Size n, const Element *a, Size k, Size *work = 0);
@@ -1456,6 +1462,148 @@ template <typename T> Double_t TMath::Median(Long64_t n, const T *a,  const Doub
    if (isAllocated)
       delete [] ind;
    return median;
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// \brief Calculate the moving mean of an array with length n.
+///
+/// The value for element `i` is the (weighted) mean, as computed by TMath::Mean,
+/// over the window `a[i - k/2] ... a[i + (k-1)/2]`. This is the `k` elements
+/// centred on `i` for odd `k`; for even `k`, the window extends one element
+/// further to the left than to the right. Close to the edges of the array, the
+/// window is truncated to the existing elements.
+///
+/// \param n the number of elements in the array
+/// \param a the array of values
+/// \param k the window length, must be >= 1
+/// \param out the array of size n to be filled with the moving mean (owned by user, preallocated).
+/// It must not overlap with `a`.
+/// \param w optional array of `n` weights, which must be >= 0 and have a finite sum. If all weights in a
+/// window are zero, the result for that window is NaN.
+/// \note If `a` or `out` is a null pointer, k < 1 or the weights are invalid, an error is printed
+/// and `out` is left untouched. Nothing is done if n <= 0.
+/// \note Each window is evaluated independently, so the cost grows with n * k.
+
+template <typename T>
+void TMath::MovMean(const Long64_t n, const T *a, const Long64_t k, Double_t *out, const Double_t *w)
+{
+   if (n <= 0)
+      return;
+   if (!a || !out) {
+      ::Error("TMath::MovMean", "Input parameter a or out is a null pointer.");
+      return;
+   } else if (k < 1) {
+      ::Error("TMath::MovMean", "The window length k=%lld is smaller than 1.", k);
+      return;
+   }
+   for (Long64_t i = 0; w && i < n; i++) {
+      if (!std::isfinite(w[i]) || w[i] < 0) {
+         ::Error("TMath::MovMean", "w[%lld] = %.4e is negative or not finite", i, w[i]);
+         return;
+      }
+   }
+   if (w && !std::isfinite(std::accumulate(w, w + n, 0.))) {
+      ::Error("TMath::MovMean", "The sum of weights is not finite");
+      return;
+   }
+
+   for (Long64_t i = 0; i < n; i++) {
+      const Long64_t first = std::max<Long64_t>(i - k / 2, 0);
+      const Long64_t last = std::min<Long64_t>(i + (k - 1) / 2, n - 1);
+      if (w && std::accumulate(w + first, w + last + 1, 0.) <= 0)
+         out[i] = TMath::QuietNaN();
+      else
+         out[i] = TMath::Mean(last - first + 1, a + first, w ? w + first : nullptr);
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// \brief Calculate the moving median of an array with length n.
+///
+/// The value for element `i` is the (weighted) median, as computed by
+/// TMath::Median, over the same window as in TMath::MovMean.
+///
+/// \param n the number of elements in the array
+/// \param a the array of values, which must not contain NaN
+/// \param k the window length, must be >= 1
+/// \param out the array of size n to be filled with the moving median (owned by user, preallocated).
+/// It must not overlap with `a`.
+/// \param w optional array of `n` weights, which must be >= 0 and have a finite sum. If all weights in a
+/// window are zero, the result for that window is NaN.
+/// \note If `a` or `out` is a null pointer, k < 1 or the weights are invalid, an error is printed
+/// and `out` is left untouched. Nothing is done if n <= 0.
+/// \note Each window is evaluated independently, so the cost grows with n * k.
+
+template <typename T>
+void TMath::MovMedian(const Long64_t n, const T *a, const Long64_t k, Double_t *out, const Double_t *w)
+{
+   if (n <= 0)
+      return;
+   if (!a || !out) {
+      ::Error("TMath::MovMedian", "Input parameter a or out is a null pointer.");
+      return;
+   } else if (k < 1) {
+      ::Error("TMath::MovMedian", "The window length k=%lld is smaller than 1.", k);
+      return;
+   }
+   for (Long64_t i = 0; w && i < n; i++) {
+      if (!std::isfinite(w[i]) || w[i] < 0) {
+         ::Error("TMath::MovMedian", "w[%lld] = %.4e is negative or not finite", i, w[i]);
+         return;
+      }
+   }
+   if (w && !std::isfinite(std::accumulate(w, w + n, 0.))) {
+      ::Error("TMath::MovMedian", "The sum of weights is not finite");
+      return;
+   }
+   // Index buffer for TMath::Median, shared by all windows
+   std::vector<Long64_t> work(std::min(n, k));
+
+   for (Long64_t i = 0; i < n; i++) {
+      const Long64_t first = std::max<Long64_t>(i - k / 2, 0);
+      const Long64_t last = std::min<Long64_t>(i + (k - 1) / 2, n - 1);
+      if (w && std::accumulate(w + first, w + last + 1, 0.) <= 0)
+         out[i] = TMath::QuietNaN();
+      else
+         out[i] = TMath::Median(last - first + 1, a + first, w ? w + first : nullptr, work.data());
+   }
+}
+
+////////////////////////////////////////////////////////////////////////////////
+/// \brief Return the mode of an array with length n, i.e. its most frequent value.
+///
+/// Values are compared for exact equality, so this is meant for discrete data.
+/// For continuous data, see TMath::ModeHalfSample.
+///
+/// \param n the number of elements in the array
+/// \param a the array of values, which must not contain NaN
+/// \return the most frequent value. If several values are equally frequent, the
+/// smallest of them is returned. If `a` is a null pointer or n < 1,
+/// an error is printed and 0 is returned.
+
+template <typename T>
+T TMath::Mode(const Long64_t n, const T *a)
+{
+   if (!a || n < 1) {
+      ::Error("TMath::Mode", "Input array is empty.");
+      return 0;
+   }
+   std::vector<T> sorted(a, a + n);
+   std::sort(sorted.begin(), sorted.end());
+
+   T mode = sorted[0];
+   Long64_t maxCount = 0;
+   for (Long64_t i = 0; i < n;) {
+      Long64_t j = i + 1;
+      while (j < n && sorted[j] == sorted[i])
+         j++;
+      if (j - i > maxCount) {
+         maxCount = j - i;
+         mode = sorted[i];
+      }
+      i = j;
+   }
+   return mode;
 }
 
 ////////////////////////////////////////////////////////////////////////////////
