@@ -3,6 +3,7 @@
 
 #include <RooAbsPdf.h>
 #include <RooArgSet.h>
+#include <RooCategory.h>
 #include <RooCurve.h>
 #include <RooDataSet.h>
 #include <RooGlobalFunc.h>
@@ -13,10 +14,13 @@
 #include <RooRealVar.h>
 #include <RooWorkspace.h>
 
+#include <TList.h>
+
 #include "gtest_wrapper.h"
 
 #include <algorithm>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -303,4 +307,42 @@ TEST(RooMCStudy, FailedFitsMergeConsistency)
       EXPECT_LT(iAll, allGenVals.size()) << "merged s_gen value " << val << " misaligned with generated toys";
       ++iAll;
    }
+}
+
+/// Without a valid generator context for the model, here because of the
+/// non-extended channel of the RooSimultaneous, generating must fail cleanly.
+/// Existing samples can still be fitted.
+TEST(RooMCStudy, InvalidGeneratorContext)
+{
+   RooRandom::randomGenerator()->SetSeed(4357);
+   RooHelpers::LocalChangeMsgLevel chmsglvl{RooFit::WARNING};
+
+   RooWorkspace ws;
+   ws.factory("Gaussian::pdfA(x_a[-10, 10], m_a[0, -1, 1], 2.0)");
+   ws.factory("ExtendPdf::pdfB(Uniform::uB(x_b[0, 1]), n_b[100, 0, 1000])");
+   ws.factory("SIMUL::simPdf(cat[A=0,B=1], A=pdfA, B=pdfB)");
+
+   RooCategory &cat = *ws.cat("cat");
+   RooArgSet channelObs{*ws.var("x_a"), *ws.var("x_b")};
+   RooArgSet observables{channelObs};
+   observables.add(cat);
+
+   RooHelpers::HijackMessageStream hijack(RooFit::ERROR, RooFit::Generation);
+   RooMCStudy mcstudy{*ws.pdf("simPdf"), observables, RooFit::Silence()};
+   EXPECT_TRUE(mcstudy.generate(2, 100));
+   EXPECT_NE(hijack.str().find("RooMCStudy"), std::string::npos) << hijack.str();
+
+   // Samples generated with prototype data for the index category
+   RooDataSet proto{"proto", "proto", RooArgSet{cat}};
+   for (int i = 0; i < 200; ++i) {
+      cat.setIndex(i % 2);
+      proto.add(RooArgSet{cat});
+   }
+   TList samples; // the RooMCStudy takes ownership of the datasets
+   for (int i = 0; i < 2; ++i) {
+      std::unique_ptr<RooDataSet> data{ws.pdf("simPdf")->generate(channelObs, RooFit::ProtoData(proto))};
+      samples.Add(data.release());
+   }
+   EXPECT_FALSE(mcstudy.fit(2, samples));
+   EXPECT_EQ(mcstudy.fitParDataSet().numEntries(), 2);
 }

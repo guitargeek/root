@@ -5,6 +5,7 @@
 #include <RooAddPdf.h>
 #include <RooArgList.h>
 #include <RooArgSet.h>
+#include <RooCategory.h>
 #include <RooConstVar.h>
 #include <RooDataSet.h>
 #include <RooFitResult.h>
@@ -376,4 +377,40 @@ TEST(RooProdPdf, RangedFitWrappingRooAddPdf)
    // change the fitted yield.
    EXPECT_NEAR(yieldProd, yieldAdd, 1e-3 * yieldAdd);
    EXPECT_NEAR(yieldProdConstr, yieldAdd, 1e-3 * yieldAdd);
+}
+
+/// A product can't be generated if one of its components can't: here a
+/// RooSimultaneous without extended pdfs, or one for which the index category
+/// is not generated. This must be an error and not a crash.
+TEST(RooProdPdf, GenerateWithInvalidComponent)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooWorkspace ws;
+   ws.factory("Uniform::pdfA(x_a[0, 1])");
+   ws.factory("Uniform::pdfB(x_b[0, 1])");
+   ws.factory("SIMUL::simPdf(cat[A=0,B=1], A=pdfA, B=pdfB)");
+   ws.factory("PROD::prodPdf(simPdf, Uniform::pdfY(y[0, 1]))");
+
+   RooAbsPdf &prodPdf = *ws.pdf("prodPdf");
+   RooRealVar &y = *ws.var("y");
+   RooArgSet simVars{*ws.var("x_a"), *ws.var("x_b")};
+   RooArgSet vars{simVars};
+   vars.add(y);
+   RooArgSet varsWithCat{vars};
+   varsWithCat.add(*ws.cat("cat"));
+
+   RooHelpers::HijackMessageStream hijack(RooFit::ERROR,
+                                          static_cast<RooFit::MsgTopic>(RooFit::Generation | RooFit::InputArguments));
+
+   EXPECT_EQ(std::unique_ptr<RooDataSet>{prodPdf.generate(varsWithCat, 100)}, nullptr);
+   EXPECT_EQ(std::unique_ptr<RooDataSet>{prodPdf.generate(vars, 100)}, nullptr);
+
+   // The randomized order of the prototype data is passed to the component
+   // contexts before the validity of the context is checked
+   RooDataSet proto{"proto", "proto", RooArgSet{y}};
+   proto.add(RooArgSet{y});
+   EXPECT_EQ(std::unique_ptr<RooDataSet>{prodPdf.generate(simVars, RooFit::ProtoData(proto, true))}, nullptr);
+
+   EXPECT_FALSE(hijack.str().empty());
 }

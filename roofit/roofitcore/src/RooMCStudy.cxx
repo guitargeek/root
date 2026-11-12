@@ -234,7 +234,10 @@ RooMCStudy::RooMCStudy(const RooAbsPdf& model, const RooArgSet& observables,
   _genModel->getParameters(&_dependents, _genParams);
   if (!_binGenData) {
     _genContext.reset(_genModel->genContext(_dependents,_genProtoData,nullptr,_verboseGen));
-    _genContext->attach(_genParams) ;
+    // Without a valid context, only generating fails: see run()
+    if (_genContext && _genContext->isValid()) {
+      _genContext->attach(_genParams) ;
+    }
   }
 
   _genParams.snapshot(_genInitParams, false) ;
@@ -331,6 +334,11 @@ void RooMCStudy::addModule(RooAbsMCStudyModule& module)
 
 bool RooMCStudy::run(bool doGenerate, bool DoFit, Int_t nSamples, Int_t nEvtPerSample, bool keepGenData, const char* asciiFilePat)
 {
+  if (doGenerate && !_binGenData && !(_genContext && _genContext->isValid())) {
+    coutE(Generation) << "RooMCStudy::run: ERROR: no valid generator context for the model " << _genModel->GetName() << std::endl ;
+    return true ;
+  }
+
   RooFit::MsgLevel oldLevel(RooFit::FATAL) ;
   if (_silence) {
     oldLevel = RooMsgService::instance().globalKillBelow() ;
