@@ -420,6 +420,16 @@ TEST(RooSimultaneous, PartiallyExtendedPdfs)
 
    // Check if likelihood can be instantiated
    std::unique_ptr<RooAbsReal> nll{simPdf.createNLL(*data)};
+
+   // It is the sum of the channel likelihoods, which are only extended for
+   // the extended channel, plus the constant N * log(nChannels) from the
+   // normalization over the index category.
+   std::unique_ptr<RooAbsData> dataA{data->reduce("cat==cat::A")};
+   std::unique_ptr<RooAbsData> dataB{data->reduce("cat==cat::B")};
+   std::unique_ptr<RooAbsReal> nllA{ws.pdf("pdfAprod")->createNLL(*dataA)};
+   std::unique_ptr<RooAbsReal> nllB{ws.pdf("pdfBext")->createNLL(*dataB, RooFit::Extended(true))};
+   const double nllRef = nllA->getVal() + nllB->getVal() + data->sumEntries() * std::log(2.);
+   EXPECT_NEAR(nll->getVal(), nllRef, 1e-9 * std::abs(nllRef));
 }
 
 /// Without prototype data for the index category, the number of events per
