@@ -422,6 +422,93 @@ TEST(RooSimultaneous, PartiallyExtendedPdfs)
    std::unique_ptr<RooAbsReal> nll{simPdf.createNLL(*data)};
 }
 
+/// Without prototype data for the index category, the number of events per
+/// channel is only known if all channels are extended. Generating from a
+/// partially extended RooSimultaneous must fail cleanly otherwise.
+/// Covers GitHub issue #24114.
+TEST(RooSimultaneous, PartiallyExtendedGenerate)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   using namespace RooFit;
+
+   RooWorkspace ws;
+   ws.factory("Gaussian::pdfA(x_a[-10, 10], mu_a[0, -10, 10], sigma_a[2.0, 0.1, 10.0])");
+   ws.factory("Gaussian::pdfB(x_b[-10, 10], mu_b[0, -10, 10], sigma_b[2.0, 0.1, 10.0])");
+   ws.factory("Gaussian::pdfC(x_c[-10, 10], mu_c[0, -10, 10], sigma_c[2.0, 0.1, 10.0])");
+   ws.factory("ExtendPdf::pdfBext(pdfB, n_b[1000., 100., 10000.])");
+   ws.factory("ExtendPdf::pdfCext(pdfC, n_c[1000., 100., 10000.])");
+   ws.factory("SIMUL::simPdf(cat[A=0,B=1], A=pdfA, B=pdfBext)");
+   ws.factory("SIMUL::nestedSimPdf(outerCat[X=0,Y=1], X=simPdf, Y=pdfCext)");
+
+   RooRealVar &xA = *ws.var("x_a");
+   RooRealVar &xB = *ws.var("x_b");
+   RooRealVar &xC = *ws.var("x_c");
+   RooCategory &cat = *ws.cat("cat");
+   RooCategory &outerCat = *ws.cat("outerCat");
+   RooAbsPdf &simPdf = *ws.pdf("simPdf");
+   RooAbsPdf &nestedSimPdf = *ws.pdf("nestedSimPdf");
+
+   // AutoBinned() selects between the RooSimSplitGenContext and the
+   // RooSimGenContext. A given number of events doesn't help, because its
+   // split among the channels is still unknown. Name() covers the renaming
+   // of the dataset that was not generated.
+   auto expectFailure = [](RooAbsPdf &pdf, RooArgSet const &vars) {
+      for (bool autoBinned : {true, false}) {
+         for (int nEvents : {0, 300}) {
+            RooHelpers::HijackMessageStream hijack(RooFit::ERROR, RooFit::Generation);
+            std::unique_ptr<RooDataSet> data{
+               pdf.generate(vars, Name("toy"), NumEvents(nEvents), AutoBinned(autoBinned))};
+            EXPECT_EQ(data, nullptr) << pdf.GetName() << ": autoBinned=" << autoBinned << ", nEvents=" << nEvents;
+            EXPECT_NE(hijack.str().find("extended"), std::string::npos) << hijack.str();
+         }
+      }
+   };
+
+   expectFailure(simPdf, {xA, xB, cat});
+
+   // Also if the non-extended channel is in a nested RooSimultaneous...
+   expectFailure(nestedSimPdf, {xA, xB, xC, cat, outerCat});
+
+   // ...unless that is in switch mode with an extended channel selected
+   cat.setLabel("A");
+   expectFailure(nestedSimPdf, {xA, xB, xC, outerCat});
+   cat.setLabel("B");
+   std::unique_ptr<RooDataSet> switchData{nestedSimPdf.generate({xA, xB, xC, outerCat})};
+   EXPECT_NE(switchData, nullptr);
+
+   // With prototype data, the channel of each event is taken from there
+   const int nA = 300;
+   const int nB = 200;
+   RooDataSet proto{"proto", "proto", RooArgSet{cat}};
+   for (int i = 0; i < nA + nB; ++i) {
+      cat.setLabel(i < nA ? "A" : "B");
+      proto.add(RooArgSet{cat});
+   }
+   std::unique_ptr<RooDataSet> data{simPdf.generate({xA, xB}, ProtoData(proto))};
+   ASSERT_NE(data, nullptr);
+   std::unique_ptr<Roo1DTable> table{data->table(cat)};
+   EXPECT_EQ(table->get("A"), nA);
+   EXPECT_EQ(table->get("B"), nB);
+}
+
+/// If the events of a channel can't be generated, here because none are
+/// expected, generating from the RooSimultaneous must fail cleanly.
+TEST(RooSimultaneous, GenerateChannelWithoutExpectedEvents)
+{
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   RooWorkspace ws;
+   ws.factory("ExtendPdf::pdfA(Uniform::uA(x_a[0, 1]), n_a[0.])");
+   ws.factory("ExtendPdf::pdfB(Uniform::uB(x_b[0, 1]), n_b[100.])");
+   ws.factory("SIMUL::simPdf(cat[A=0,B=1], A=pdfA, B=pdfB)");
+
+   RooHelpers::HijackMessageStream hijack(RooFit::ERROR, RooFit::Generation);
+   std::unique_ptr<RooDataSet> data{ws.pdf("simPdf")->generate({*ws.var("x_a"), *ws.var("x_b"), *ws.cat("cat")})};
+   EXPECT_EQ(data, nullptr);
+   EXPECT_NE(hijack.str().find("state A"), std::string::npos) << hijack.str();
+}
+
 // Make sure that one can use the same extended pdf instance for different
 // channels, and the RooSimultaneous will still evaluate correctly.
 TEST(RooSimultaneous, DuplicateExtendedPdfs)

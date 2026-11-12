@@ -67,7 +67,7 @@ RooSimSplitGenContext::RooSimSplitGenContext(const RooSimultaneous &model, const
 
   // We must extended likelihood to determine the relative fractions of the components
   _idxCatName = idxCat.GetName() ;
-  if (!model.canBeExtended()) {
+  if (!model.allComponentsCanBeExtended(pdfVars)) {
     oocoutE(_pdf,Generation) << "RooSimSplitGenContext::RooSimSplitGenContext(" << GetName() << "): All components of the simultaneous PDF "
               << "must be extended PDFs. Otherwise, it is impossible to calculate the number of events to be generated per component." << std::endl ;
     _isValid = false ;
@@ -230,7 +230,16 @@ RooDataSet* RooSimSplitGenContext::generate(double nEvents, bool skipInit, bool 
 
     // Calculate number of events to generate for this state
     if (_gcList[icomp]) {
-      dataMap[proxy->GetName()] = _gcList[icomp]->generate(nGen[icomp],skipInit,extendedMode) ;
+      RooDataSet *compData = _gcList[icomp]->generate(nGen[icomp],skipInit,extendedMode) ;
+      if (!compData) {
+        coutE(Generation) << ClassName() << "::" << GetName() << ":generate: no events generated for the state "
+                          << proxy->GetName() << std::endl;
+        for (auto &item : dataMap) {
+          delete item.second;
+        }
+        return nullptr;
+      }
+      dataMap[proxy->GetName()] = compData ;
     }
 
     icomp++ ;

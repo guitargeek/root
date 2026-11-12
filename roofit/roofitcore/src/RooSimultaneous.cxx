@@ -1186,6 +1186,25 @@ RooAbsPdf *RooSimultaneous::resolveSwitchMode(RooAbsPdf *pdf, RooArgSet const &v
 }
 
 ////////////////////////////////////////////////////////////////////////////////
+/// For the generator contexts: check if all components can be extended, as
+/// required to know the number of events per index state. Not to be confused
+/// with canBeExtended(), for which a single extended component is enough.
+/// Covers the components of a nested RooSimultaneous that is not in switch
+/// mode for the generated variables `vars`.
+bool RooSimultaneous::allComponentsCanBeExtended(RooArgSet const &vars) const
+{
+   for (auto *proxy : static_range_cast<RooRealProxy *>(_pdfProxyList)) {
+      RooAbsPdf *pdf = resolveSwitchMode(static_cast<RooAbsPdf *>(proxy->absArg()), vars);
+      auto *sim = dynamic_cast<RooSimultaneous *>(pdf);
+      if (pdf && !(sim ? sim->allComponentsCanBeExtended(vars) : pdf->canBeExtended())) {
+         return false;
+      }
+   }
+   // Also false if there are no components
+   return canBeExtended();
+}
+
+////////////////////////////////////////////////////////////////////////////////
 /// Check if the index category is in the normalization set `nset`, matching by
 /// name. For a RooSuperCategory index, it's enough if all its input categories
 /// are in `nset`, which is the case for the variables of a dataset.

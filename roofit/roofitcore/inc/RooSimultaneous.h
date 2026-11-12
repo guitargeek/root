@@ -128,6 +128,7 @@ protected:
 private:
 
   static RooAbsPdf *resolveSwitchMode(RooAbsPdf *pdf, RooArgSet const &vars);
+  bool allComponentsCanBeExtended(RooArgSet const &vars) const;
 
   mutable std::unique_ptr<RooArgSet> _indexCatSet ; ///<! Index category wrapped in a RooArgSet if needed internally
 

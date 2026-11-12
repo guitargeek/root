@@ -76,9 +76,9 @@ RooSimGenContext::RooSimGenContext(const RooSimultaneous &model, const RooArgSet
   // the relative fractions of the components
   _haveIdxProto = prototype ? true : false ;
   _idxCatName = idxCat.GetName() ;
-  if (!_haveIdxProto && !model.canBeExtended()) {
-    oocoutE(_pdf,Generation) << "RooSimGenContext::ctor(" << GetName() << ") ERROR: Need either extended mode"
-              << " or prototype data to calculate number of events per category" << std::endl ;
+  if (!_haveIdxProto && !model.allComponentsCanBeExtended(pdfVars)) {
+    oocoutE(_pdf,Generation) << "RooSimGenContext::ctor(" << GetName() << ") ERROR: Need either extended pdfs for"
+              << " all categories or prototype data to calculate number of events per category" << std::endl ;
     _isValid = false ;
     _numPdf = 0 ;
     return ;

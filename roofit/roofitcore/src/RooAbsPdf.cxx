@@ -1263,7 +1263,7 @@ RooFit::OwningPtr<RooDataSet> RooAbsPdf::generate(const RooArgSet& whatVars, con
   }
 
   // Rename dataset to given name if supplied
-  if (dsetName && strlen(dsetName)>0) {
+  if (data && dsetName && strlen(dsetName)>0) {
     data->SetName(dsetName) ;
   }
 
