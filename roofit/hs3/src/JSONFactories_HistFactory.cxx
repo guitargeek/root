@@ -948,6 +948,8 @@ struct ExportedChannel {
    /// The pdfs that the modifiers name as constraints, by name.
    std::map<std::string, RooAbsPdf const *> constraints;
    std::vector<RooAbsReal *> customModifiers;
+   /// Constants that are written as normfactors. They are not parameters of the model, so they are exported separately.
+   std::vector<RooConstVar const *> constantNormFactors;
    /// Parts of formulas that are exported as custom modifiers. They are created for the export.
    std::vector<std::unique_ptr<RooAbsReal>> temporaries;
    // To reconstruct the statistical uncertainties, by bin.
@@ -980,16 +982,25 @@ std::vector<double> binVolumes(RooArgSet const &channelNodes)
    return out;
 }
 
+/// Whether a factor of a sample divides by the bin width, which `histfactory_dist` implies.
+bool dividesByBinWidth(RooAbsArg const *factor)
+{
+   auto const *binWidth = dynamic_cast<RooBinWidthFunction const *>(factor);
+   return binWidth && binWidth->divideByBinWidth();
+}
+
 /// Whether a constant factor of a sample is the inverse bin width that HistFactory before ROOT 6.26 multiplied the
 /// samples with (a constant `RooRealVar` `binWidth_<observables>_<i>` in the coefficients of the `RooRealSumPdf`).
 /// `histfactory_dist` implies this factor, so it is not written as a modifier. It is identified by its structure, not
 /// by its name: a constant that is not floating in any snapshot, used only by the sum or the products of the channel
 /// (among the objects of the workspace), with the inverse of the volume of the first bin, or of the average bin volume,
-/// of one of the histograms of the channel as value.
-bool isLegacyBinWidthFactor(RooAbsArg const &factor, RooRealSumPdf const &sumpdf, RooArgSet const &channelNodes,
-                            std::vector<double> const &volumes, RooWorkspace const &ws)
+/// of one of the histograms of the channel as value. Samples that divide by the bin width with a `RooBinWidthFunction`,
+/// like the ones of HistFactory since ROOT 6.26, have no such factor.
+bool isLegacyBinWidthFactor(RooAbsArg const &factor, RooAbsCollection const &sampleFactors, RooRealSumPdf const &sumpdf,
+                            RooArgSet const &channelNodes, std::vector<double> const &volumes, RooWorkspace const &ws)
 {
-   if (!RooJSONFactoryWSTool::config().identifyLegacyBinWidthFactors) {
+   if (!RooJSONFactoryWSTool::config().identifyLegacyBinWidthFactors ||
+       std::any_of(sampleFactors.begin(), sampleFactors.end(), dividesByBinWidth)) {
       return false;
    }
    auto const *var = dynamic_cast<RooRealVar const *>(&factor);
@@ -1120,11 +1131,15 @@ ExportedChannel readChannel(RooJSONFactoryWSTool *tool, const std::string &pdfna
             sample.contents = contents(dataHist);
          }
       };
+      RooArgList elems;
+      collectElements(elems, func);
+      collectElements(elems, sumpdf->coefList().at(sampleidx));
+
       auto processElements = [&](const auto &elements, auto &&self) -> void {
          for (RooAbsArg *e : elements) {
-            if (auto *binWidth = dynamic_cast<RooBinWidthFunction *>(e); binWidth && binWidth->divideByBinWidth()) {
+            if (dividesByBinWidth(e)) {
                // The division by the bin width is implied by histfactory_dist.
-            } else if (isLegacyBinWidthFactor(*e, *sumpdf, channelNodes, volumes, ws)) {
+            } else if (isLegacyBinWidthFactor(*e, elems, *sumpdf, channelNodes, volumes, ws)) {
                // Before ROOT 6.26, HistFactory multiplied the samples with a constant inverse bin width instead.
                channel.legacyBinWidthFactors.insert(e);
                if (!TString(e->GetName()).Contains("binWidth")) {
@@ -1140,6 +1155,7 @@ ExportedChannel readChannel(RooJSONFactoryWSTool *tool, const std::string &pdfna
             } else if (auto constVar = dynamic_cast<RooConstVar *>(e)) {
                if (constVar->getVal() != 1.) {
                   normFactors.push_back({constVar->GetName(), {constVar->GetName()}, HS3::Unconstrained{}});
+                  channel.constantNormFactors.push_back(constVar);
                }
             } else if (auto par = dynamic_cast<RooRealVar *>(e)) {
                // The constraint is found among the clients of the parameter, whichever of x and mean of a Gaussian it
@@ -1230,9 +1246,6 @@ ExportedChannel readChannel(RooJSONFactoryWSTool *tool, const std::string &pdfna
          }
       };
 
-      RooArgList elems;
-      collectElements(elems, func);
-      collectElements(elems, sumpdf->coefList().at(sampleidx));
       processElements(elems, processElements);
 
       if (pip) {
@@ -1585,6 +1598,9 @@ bool tryExportHistFactory(RooJSONFactoryWSTool *tool, const std::string &pdfname
       if (!startsWith(param->GetName(), "nom_") && !channel.legacyBinWidthFactors.count(param)) {
          tool->queueExport(*param);
       }
+   }
+   for (RooConstVar const *constVar : channel.constantNormFactors) {
+      tool->queueExport(*constVar);
    }
 
    // All other constraint terms of the channel are written separately.
