@@ -40,6 +40,11 @@ public:
    void run()
    {
       collectNames();
+      // The other checks and the import follow the components of combined data sets and distributions.
+      const bool cyclicData = checkCycles<CombinedData>(_doc.data, "data", "data set");
+      if (checkCycles<CombinedDist>(_doc.distributions, "distributions", "distribution") || cyclicData) {
+         return;
+      }
       checkFixedAxes();
       checkCategoricalAxes();
       checkLikelihoods();
@@ -52,6 +57,7 @@ public:
             checkHistFactory(*histFactory, dist.name, at("distributions", i, dist.name));
          } else if (auto const *combined = std::get_if<CombinedDist>(&dist.body)) {
             checkCombined(*combined, at("distributions", i, dist.name), "the combined_dist '" + dist.name + "'");
+            checkNestedColumns(*combined, dist.name, at("distributions", i, dist.name));
          }
       }
       for (auto const &item : _doc.rooFit.combinedDistributions) {
@@ -143,6 +149,43 @@ private:
    void checkNormalizationRanges(Analysis const &analysis, std::string const &path);
    void checkData();
    void checkCombinedData();
+   void checkNestedColumns(CombinedDist const &dist, std::string const &name, std::string const &path);
+
+   // The combined objects (of type `Body_t`) that `name` contains, directly or through others, with their names.
+   template <class Body_t, class Objects_t>
+   std::map<std::string, Body_t const *> nestedCombined(Objects_t const &objects, std::string const &name) const
+   {
+      std::map<std::string, Body_t const *> nested;
+      std::vector<std::string> pending{name};
+      while (!pending.empty()) {
+         auto const *combined = find<Body_t>(objects, pending.back());
+         pending.pop_back();
+         for (auto const &component : combined->components) {
+            auto const *inner = find<Body_t>(objects, component.ref.name);
+            if (inner && nested.emplace(component.ref.name, inner).second) {
+               pending.push_back(component.ref.name);
+            }
+         }
+      }
+      return nested;
+   }
+
+   // Report the combined objects that contain themselves. Returns whether there are any.
+   template <class Body_t, class Objects_t>
+   bool checkCycles(Objects_t const &objects, char const *section, std::string const &what)
+   {
+      bool found = false;
+      for (std::size_t i = 0; i < objects.size(); ++i) {
+         std::string const &name = objects[i].name;
+         if (std::holds_alternative<Body_t>(objects[i].body) && nestedCombined<Body_t>(objects, name).count(name)) {
+            error(at(section, i, name), "the combined " + what + " '" + name +
+                                           "' is a component of itself, directly or through other combined " + what +
+                                           "s");
+            found = true;
+         }
+      }
+      return found;
+   }
 
    HS3Document const &_doc;
    Diagnostics &_diagnostics;
@@ -422,10 +465,24 @@ void Validator::checkCombinedData()
       checkCombined(*combined, path, context);
       for (auto const &component : combined->components) {
          std::string const &name = component.ref.name;
-         if (!isDefinedIn(name, "data") || name == _doc.data[i].name || !usedComponents.insert(name).second) {
+         if (!isDefinedIn(name, "data") || !usedComponents.insert(name).second) {
             error(path, "the component '" + name + "' of " + context +
                            " is not a data set of the document, or it is already a component of another combined "
                            "data set");
+         }
+      }
+   }
+}
+
+// RooFit has one category per column: a combined distribution cannot select by a column that a combined distribution
+// that contains it selects by as well.
+void Validator::checkNestedColumns(CombinedDist const &dist, std::string const &name, std::string const &path)
+{
+   for (auto const &[innerName, inner] : nestedCombined<CombinedDist>(_doc.distributions, name)) {
+      for (std::string const &column : inner->columns) {
+         if (std::find(dist.columns.begin(), dist.columns.end(), column) != dist.columns.end()) {
+            error(path, "the combined_dist '" + innerName + "' has the column '" + column +
+                           "', which the combined_dist '" + name + "' that contains it has as well");
          }
       }
    }
