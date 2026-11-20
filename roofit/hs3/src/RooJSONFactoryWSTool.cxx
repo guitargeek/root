@@ -1242,6 +1242,50 @@ void attachConstraintsToChannels(RooAbsPdf &pdf, RooArgSet &constraints)
    constraints.remove(attached);
 }
 
+// A data set that takes the entries of several data sets: weighted if one of them is, with the name of its weight
+// variable, and with errors of the weights if one of them is binned, like RooDataSet does when importing a map of
+// data sets.
+class MergedData {
+public:
+   MergedData(std::string const &name, RooArgSet const &vars, std::vector<RooAbsData const *> const &sources)
+   {
+      std::string weightName = RooFit::WeightVar().getString(0);
+      for (RooAbsData const *source : sources) {
+         _weighted |= source->isWeighted();
+         if (auto *ds = dynamic_cast<RooDataSet const *>(source); ds && ds->isWeighted()) {
+            weightName = ds->weightVar()->GetName();
+         }
+         _storeErrors |= dynamic_cast<RooDataHist const *>(source) != nullptr;
+      }
+      if (!_weighted) {
+         _data = std::make_unique<RooDataSet>(name.c_str(), name.c_str(), vars);
+         return;
+      }
+      RooRealVar weightVar{weightName.c_str(), weightName.c_str(), 1.0};
+      RooArgSet withWeight{vars};
+      withWeight.add(weightVar);
+      RooArgSet errorSet{weightVar};
+      _data = std::make_unique<RooDataSet>(name.c_str(), name.c_str(), withWeight, RooFit::WeightVar(weightVar),
+                                           _storeErrors ? RooFit::StoreError(errorSet) : RooCmdArg::none());
+   }
+   // Add `row` with the weight of the current entry of `source`.
+   void add(RooArgSet const &row, RooAbsData const &source)
+   {
+      if (_weighted) {
+         _data->add(row, source.weight(), _storeErrors ? source.weightError(RooAbsData::SumW2) : 0.0);
+      } else {
+         _data->add(row);
+      }
+   }
+   RooDataSet &data() { return *_data; }
+   std::unique_ptr<RooDataSet> release() { return std::move(_data); }
+
+private:
+   std::unique_ptr<RooDataSet> _data;
+   bool _weighted = false;
+   bool _storeErrors = false;
+};
+
 // RooFit evaluates the channels of a RooSimultaneous one by one, so a component that several array distributions
 // among them share is counted once per channel, whereas the identical factors of a combined distribution enter once
 // (HS3). The import unites such arrays (see flatModelOfLikelihood()); elsewhere they are an error.
@@ -1552,32 +1596,22 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    RooArgSet indexClone; // owns the clone; `vars` also lists the variables of the data sets
    indexClone.addClone(*index);
    RooArgSet vars{indexClone};
-   bool weighted = false;
-   std::string weightName = RooFit::WeightVar().getString(0);
+   std::vector<RooAbsData const *> sources;
    for (auto const *data : termData) {
       if (!data) {
          continue;
       }
+      sources.push_back(data->get());
       for (RooAbsArg *var : *(*data)->get()) {
          if (!flattenedColumns.count(var->GetName())) {
             vars.add(*var, /*silent=*/true);
          }
       }
-      weighted |= (*data)->isWeighted();
-      if (auto *ds = dynamic_cast<RooDataSet const *>(data->get()); ds && ds->isWeighted()) {
-         weightName = ds->weightVar()->GetName();
-      }
    }
    std::string const dataName = analysisName + "_data";
    requireFreeName(dataName);
-   std::unique_ptr<RooDataSet> merged;
-   if (weighted) {
-      RooRealVar weightVar{weightName.c_str(), weightName.c_str(), 1.0};
-      vars.add(weightVar);
-      merged = std::make_unique<RooDataSet>(dataName.c_str(), dataName.c_str(), vars, RooFit::WeightVar(weightVar));
-   } else {
-      merged = std::make_unique<RooDataSet>(dataName.c_str(), dataName.c_str(), vars);
-   }
+   MergedData mergedData{dataName, vars, sources};
+   RooDataSet *merged = &mergedData.data();
    auto precise = [](double value) {
       char buffer[32];
       std::snprintf(buffer, sizeof(buffer), "%.17g", value);
@@ -1595,7 +1629,6 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       RooAbsData &data = **termData[i];
       for (int entry = 0; entry < data.numEntries(); ++entry) {
          RooArgSet const &values = *data.get(entry);
-         const double weight = data.weight();
          std::size_t const c = channelOf(i, values);
          if (c == channels.size()) {
             continue; // no component for this entry, see checkCombinedPairing()
@@ -1626,7 +1659,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          }
          row.assign(values);
          indexOfRow.setLabel(stateOf[c].c_str());
-         merged->add(row, weight);
+         mergedData.add(row, data);
       }
    }
    for (auto const &[c, values] : unitedEntries) {
@@ -1660,7 +1693,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          data->reset();
       }
    }
-   datasets.push_back(std::move(merged));
+   datasets.push_back(mergedData.release());
    return result;
 }
 
@@ -1816,7 +1849,31 @@ void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWo
       }
       extConstraints.add(*extConstraint);
    }
+   // The pdf that the RooFit metadata name, or else the RooSimultaneous that they describe with exactly the terms of
+   // the likelihood as channels, as ROOT before HS3 0.3 wrote it. The model is this pdf as it is, so a term with data
+   // that is no part of it would be lost.
    RooAbsPdf *pdf = mcInfo && mcInfo->pdfName ? workspace.pdf(*mcInfo->pdfName) : nullptr;
+   for (auto const &[name, info] : doc.rooFit.combinedDistributions) {
+      auto isChannel = [&info = info](HS3::LikelihoodTerm const *term) {
+         return std::any_of(info.distributions.begin(), info.distributions.end(),
+                            [&](auto const &ref) { return ref.name == term->distribution.name; });
+      };
+      if (!pdf && info.distributions.size() == nllTerms.size() &&
+          std::all_of(nllTerms.begin(), nllTerms.end(), isChannel)) {
+         pdf = workspace.pdf(name);
+      }
+   }
+   if (pdf) {
+      std::unique_ptr<RooArgSet> const parts{pdf->getComponents()};
+      for (HS3::LikelihoodTerm const *term : nllTerms) {
+         if (std::holds_alternative<HS3::DataRef>(term->data) && !parts->find(term->distribution.name.c_str())) {
+            RooJSONFactoryWSTool::error("the term '" + term->distribution.name + "' of the likelihood '" +
+                                        likelihood.name + "' has data, but it is no part of '" + pdf->GetName() +
+                                        "', which the RooFit metadata give as the model of the analysis '" +
+                                        analysisName + "'");
+         }
+      }
+   }
    auto const flatModel = pdf ? flatModels.end() : flatModels.find(likelihood.name);
    RooArgSet observables;
    if (flatModel != flatModels.end()) {
@@ -2147,8 +2204,7 @@ void assembleCombinedData(HS3Document const &doc, RooWorkspace const &workspace,
          components.push_back({&c.key, std::move(*found)});
       }
 
-      // The variables: the columns first, then those of the components. A weight variable if any component is
-      // weighted, with errors if any component is binned, like RooDataSet does when importing a map of data sets.
+      // The variables: the columns first, then those of the components.
       RooArgSet columnClones; // owns the clones; `vars` must not own anything, it also lists the components' variables
       for (RooCategory const *column : columns) {
          columnClones.addClone(*column);
@@ -2179,27 +2235,12 @@ void assembleCombinedData(HS3Document const &doc, RooWorkspace const &workspace,
          }
       }
       RooArgSet vars{columnClones};
-      bool weighted = false;
-      bool storeErrors = false;
-      std::string weightName = RooFit::WeightVar().getString(0);
+      std::vector<RooAbsData const *> sources;
       for (auto const &c : components) {
          vars.add(*c.data->get(), /*silent=*/true);
-         weighted |= c.data->isWeighted();
-         if (auto *ds = dynamic_cast<RooDataSet const *>(c.data.get()); ds && ds->isWeighted()) {
-            weightName = ds->weightVar()->GetName();
-         }
-         storeErrors |= dynamic_cast<RooDataHist const *>(c.data.get()) != nullptr;
+         sources.push_back(c.data.get());
       }
-      std::unique_ptr<RooDataSet> combined;
-      if (weighted) {
-         RooRealVar weightVar{weightName.c_str(), weightName.c_str(), 1.0};
-         vars.add(weightVar);
-         RooArgSet errorSet{weightVar};
-         combined = std::make_unique<RooDataSet>(name.c_str(), name.c_str(), vars, RooFit::WeightVar(weightVar),
-                                                 storeErrors ? RooFit::StoreError(errorSet) : RooCmdArg::none());
-      } else {
-         combined = std::make_unique<RooDataSet>(name.c_str(), name.c_str(), vars);
-      }
+      MergedData combined{name, vars, sources};
       for (auto const &c : components) {
          for (std::size_t i = 0; i < columns.size(); ++i) {
             static_cast<RooCategory &>(vars[columns[i]->GetName()]).setLabel((*c.key)[i].c_str());
@@ -2211,14 +2252,10 @@ void assembleCombinedData(HS3Document const &doc, RooWorkspace const &workspace,
                   static_cast<RooCategory &>(vars[inner->GetName()]).setLabel("");
                }
             }
-            if (weighted) {
-               combined->add(vars, c.data->weight(), storeErrors ? c.data->weightError(RooAbsData::SumW2) : 0.0);
-            } else {
-               combined->add(vars);
-            }
+            combined.add(vars, *c.data);
          }
       }
-      datasets.emplace_back(std::move(combined));
+      datasets.emplace_back(combined.release());
    }
 }
 

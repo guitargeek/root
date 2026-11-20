@@ -5923,16 +5923,25 @@ TEST(RooFitHS3, CombinedData)
    }
 
    // Files written by earlier ROOT versions: components named after the data set and the state, the combination
-   // described in misc.ROOT_internal, and the likelihood listing the components.
-   Imported wsLegacy{document(
-      "0.2",
-      {defaultDomain({axes({"x_1", "x_2", "mean"}, 0, 10)}),
-       distributions({R"({"name": "model_1", "type": "gaussian_dist", "x": "x_1", "mean": "mean", "sigma": 0.5})",
-                      R"({"name": "model_2", "type": "gaussian_dist", "x": "x_2", "mean": "mean", "sigma": 0.8})"}),
-       section("data", {unbinnedData("obsData_channel_1", "x_1", "[1.0], [2.0]"),
-                        unbinnedData("obsData_channel_2", "x_2", "[3.0]")}),
-       R"("likelihoods": [{"name": "simPdf_obsData_likelihood", "distributions": ["model_1", "model_2"],
-                           "data": ["obsData_channel_1", "obsData_channel_2"]}],
+   // described in misc.ROOT_internal, and the likelihood listing the components. Optionally without the name of the
+   // pdf in the metadata, and with a further term that the described RooSimultaneous doesn't have.
+   auto legacy = [](bool pdfName, bool furtherTerm = false) {
+      std::vector<std::string> dists{
+         R"({"name": "model_1", "type": "gaussian_dist", "x": "x_1", "mean": "mean", "sigma": 0.5})",
+         R"({"name": "model_2", "type": "gaussian_dist", "x": "x_2", "mean": "mean", "sigma": 0.8})"};
+      std::vector<std::string> data{unbinnedData("obsData_channel_1", "x_1", "[1.0], [2.0]"),
+                                    unbinnedData("obsData_channel_2", "x_2", "[3.0]")};
+      if (furtherTerm) {
+         dists.push_back(R"({"name": "model_3", "type": "gaussian_dist", "x": "x_3", "mean": "mean", "sigma": 0.8})");
+         data.push_back(unbinnedData("other", "x_3", "[4.0], [5.0]"));
+      }
+      return document(
+         "0.2",
+         {defaultDomain({axes({"x_1", "x_2", "x_3", "mean"}, 0, 10)}), distributions(dists), section("data", data),
+          std::string{
+             R"("likelihoods": [{"name": "simPdf_obsData_likelihood", "distributions": ["model_1", "model_2")"} +
+             (furtherTerm ? R"(, "model_3")" : "") + R"(], "data": ["obsData_channel_1", "obsData_channel_2")" +
+             (furtherTerm ? R"(, "other")" : "") + R"(]}],
           "analyses": [{"name": "simPdf_obsData", "likelihood": "simPdf_obsData_likelihood",
                         "parameters_of_interest": ["mean"]}],
           "misc": {"ROOT_internal": {
@@ -5940,7 +5949,10 @@ TEST(RooFitHS3, CombinedData)
                                                "indices": [0, 1]}},
              "combined_distributions": {"simPdf": {"index_cat": "channelCat", "labels": ["channel_1", "channel_2"],
                                                    "indices": [0, 1], "distributions": ["model_1", "model_2"]}},
-             "ModelConfigs": {"simPdf_obsData": {"mcName": "ModelConfig", "pdfName": "simPdf"}}}})"})};
+             "ModelConfigs": {"simPdf_obsData": {"mcName": "ModelConfig")" +
+             (pdfName ? R"(, "pdfName": "simPdf")" : "") + "}}}}"});
+   };
+   Imported wsLegacy{legacy(true)};
    EXPECT_EQ(wsLegacy.allData().size(), 1u);
    ASSERT_NE(wsLegacy.data("obsData"), nullptr);
    EXPECT_EQ(wsLegacy.data("obsData")->numEntries(), 3);
@@ -5949,6 +5961,16 @@ TEST(RooFitHS3, CombinedData)
    Doc fromLegacy{wsLegacy};
    EXPECT_TRUE(matches(fromLegacy, "data/obsData", R"({"type": "combined"})"));
    EXPECT_THAT(fromLegacy.json(), Not(HasSubstr("combined_datasets")));
+
+   // The described RooSimultaneous is the model also if the metadata of the analysis don't name it.
+   Imported wsUnnamed{legacy(false)};
+   EXPECT_EQ(object<RooFit::ModelConfig>(wsUnnamed, "ModelConfig")->GetPdf(), wsUnnamed.pdf("simPdf"));
+   ASSERT_NE(wsUnnamed.data("obsData"), nullptr);
+   EXPECT_EQ(wsUnnamed.data("obsData")->numEntries(), 3);
+   // A term with data that the model of the metadata doesn't have would be lost.
+   expectImportThrowsWithError(legacy(true, true),
+                               "the term 'model_3' of the likelihood 'simPdf_obsData_likelihood' has data, but it is "
+                               "no part of 'simPdf'");
 }
 
 // A data set with several category observables has several columns, sorted by name. Keys without entries are
@@ -8953,6 +8975,21 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
    RooWorkspace ws2;
    ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;
    EXPECT_EQ(RooJSONFactoryWSTool{ws2}.exportJSONtoString(), exported);
+
+   // The merged data set keeps the errors of binned data.
+   {
+      Imported binned{replaced(
+         json,
+         R"("type": "unbinned", "axes": [{"name": "x3", "min": -10.0, "max": 10.0}], "entries": [[0.2], [0.4], [0.1]])",
+         R"("type": "binned", "axes": [{"name": "x3", "min": -10.0, "max": 10.0, "nbins": 2}], "contents": [3.0, 4.0], )"
+         R"("uncertainty": {"type": "gaussian_uncertainty", "sigma": [0.5, 0.7]})")};
+      RooAbsData *merged = binned.data("an_data");
+      ASSERT_NE(merged, nullptr);
+      ASSERT_EQ(merged->numEntries(), 5);
+      merged->get(4);
+      EXPECT_DOUBLE_EQ(merged->weight(), 4.0);
+      EXPECT_DOUBLE_EQ(merged->weightError(RooAbsData::SumW2), 0.7);
+   }
 
    // The combined distribution that the new model replaces is not written, unless it is taken somewhere else.
    EXPECT_EQ(exported.find(R"("name":"sim")"), std::string::npos) << exported;
