@@ -48,6 +48,7 @@
 #include <RooStats/HistFactory/FlexibleInterpVar.h>
 #include <RooStats/HistFactory/PiecewiseInterpolation.h>
 #include <RooStats/HistFactory/MakeModelAndMeasurementsFast.h>
+#include <RooStats/HistFactory/HistoToWorkspaceFactoryFast.h>
 #include <RooStats/HistFactory/Measurement.h>
 #include <RooTFnBinding.h>
 #include <RooWorkspace.h>
@@ -241,18 +242,36 @@ std::string twoChannelHistFactoryJSON(bool arrays)
    })";
 }
 
-// The NLL of the two-channel model of twoChannelHistFactoryJSON() at a parameter point. The importer merges the data
-// sets of the two terms of the likelihood into "an_data", with the index of the RooSimultaneous of the terms.
+// The data of the two-channel model of twoChannelHistFactoryJSON() for the RooSimultaneous of its ModelConfig, from the
+// bin contents of the document: a reference that doesn't depend on the data set that the importer merges for the two
+// terms of the likelihood.
+std::unique_ptr<RooDataSet> twoChannelData(RooWorkspace &ws, const char *name)
+{
+   auto &simPdf = dynamic_cast<RooSimultaneous &>(*modelConfig(ws, "an").GetPdf());
+   auto &indexCat = dynamic_cast<RooCategory &>(const_cast<RooAbsCategoryLValue &>(simPdf.indexCat()));
+   RooRealVar &x1 = *ws.var("x_c1");
+   RooRealVar &x2 = *ws.var("x_c2");
+   RooRealVar weight{"weight", "weight", 1.0};
+   auto data = std::make_unique<RooDataSet>(name, name, RooArgSet{x1, x2, indexCat, weight}, RooFit::WeightVar(weight));
+   const std::vector<std::tuple<const char *, RooRealVar *, std::vector<double>>> channels{
+      {"model_c1", &x1, {12.0, 19.0}}, {"model_c2", &x2, {28.0, 11.0}}};
+   for (auto const &[state, x, contents] : channels) {
+      indexCat.setLabel(state);
+      for (std::size_t i = 0; i < contents.size(); ++i) {
+         x->setVal(0.5 + i);
+         data->add({x1, x2, indexCat}, contents[i]);
+      }
+   }
+   return data;
+}
+
+// The NLL of the two-channel model at a parameter point.
 double twoChannelNLL(RooWorkspace &ws, std::map<std::string, double> const &point)
 {
-   auto *mc = dynamic_cast<RooStats::ModelConfig *>(ws.obj("an"));
-   if (!mc || !dynamic_cast<RooSimultaneous *>(mc->GetPdf()) || !ws.data("an_data")) {
-      return std::numeric_limits<double>::quiet_NaN();
-   }
    for (auto const &[name, value] : point) {
       ws.var(name)->setVal(value);
    }
-   std::unique_ptr<RooAbsReal> nll{mc->GetPdf()->createNLL(*ws.data("an_data"))};
+   std::unique_ptr<RooAbsReal> nll{modelConfig(ws, "an").GetPdf()->createNLL(*twoChannelData(ws, "combined"))};
    return nll->getVal();
 }
 
@@ -262,6 +281,7 @@ double twoChannelNLL(RooWorkspace &ws, std::map<std::string, double> const &poin
 void importTwoChannelsWithData(RooWorkspace &ws)
 {
    importInto(ws, twoChannelHistFactoryJSON(false));
+   ws.import(*twoChannelData(ws, "observed"), RooFit::Silence());
    ws.var("nom_gamma_c1_0")->setVal(120.0);
 }
 
@@ -6188,6 +6208,11 @@ TEST(RooFitHS3, NestedCombinedDataPairing)
    expectImportThrowsWithError(makeJSON(false, {"a", "b"}, "d_plain"),
                                "the combined data set 'obs' pairs the component 'inner' of 'joint' with the data set "
                                "'d_plain', but only one of the two is combined");
+   // The axes of a nested combined data set are those of its components: the other components can't have them.
+   expectImportThrowsWithError(
+      replaced(makeJSON(false, {"a", "b"}), unbinnedData("d_c", "x_c", "[5.0]"), unbinnedData("d_c", "x_a", "[5.0]")),
+      "the variate 'x_a' is shared by the components 'obsInner' and 'd_c' of the combined "
+      "data set 'obs'");
    // No sub-data set for the nested distribution: its channels have no entries, the other one has its entry.
    {
       Imported ws{makeJSON(false, {"a", "b"}, "")};
@@ -8320,22 +8345,18 @@ double identicalComponentsNLL(RooWorkspace &ws)
 // identical, and identical components with different observed values.
 TEST(RooFitHS3, ArrayDistIdenticalComponents)
 {
-   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
-
-   RooWorkspace wsAll;
-   ASSERT_TRUE(RooJSONFactoryWSTool{wsAll}.importJSONfromString(
-      identicalComponentsJSON({{"Z", {1, 2, 3, 4, 5, 6}}}, -1, /*combined=*/true)));
+   Imported wsAll{identicalComponentsJSON({{"Z", {1, 2, 3, 4, 5, 6}}}, -1, /*combined=*/true)};
    const double nllAll = identicalComponentsNLL(wsAll);
    ASSERT_FALSE(std::isnan(nllAll));
 
    const std::string json = identicalComponentsJSON({{"Za", {1, 2, 3, 4}}, {"Zb", {3, 4, 5, 6}}}, -1, true);
-   RooWorkspace ws;
-   ASSERT_TRUE(RooJSONFactoryWSTool{ws}.importJSONfromString(json)) << json;
+   Imported ws{json};
    EXPECT_NEAR(identicalComponentsNLL(ws), nllAll, 1e-10 * std::abs(nllAll));
    auto *za = dynamic_cast<RooProdPdf *>(ws.pdf("Za"));
    auto *zb = dynamic_cast<RooProdPdf *>(ws.pdf("Zb"));
    ASSERT_NE(za, nullptr);
    ASSERT_NE(zb, nullptr);
+   ASSERT_NE(za->pdfList().find("gobs_3_constraint"), nullptr);
    EXPECT_EQ(za->pdfList().find("gobs_3_constraint"), zb->pdfList().find("gobs_3_constraint"));
    auto *mc = dynamic_cast<RooFit::ModelConfig *>(ws.obj("analysis"));
    ASSERT_NE(mc, nullptr);
@@ -8351,7 +8372,7 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
    EXPECT_EQ(ws.data("analysis_data")->numEntries(), 2);
 
    // Written back as one combined distribution with the model and one array; the document is stable from there on.
-   const std::string exported = RooJSONFactoryWSTool{ws}.exportJSONtoString();
+   const std::string exported = toJSON(ws);
    auto tree = RooFit::Detail::JSONTree::create(exported);
    ASSERT_EQ(tree->rootnode()["likelihoods"].num_children(), 1u) << exported;
    const auto *combined = RooJSONFactoryWSTool::findNamedChild(tree->rootnode()["distributions"], "analysis_simPdf");
@@ -8363,13 +8384,9 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
       distributionNames.insert(dist["name"].val());
    }
    EXPECT_EQ(distributionNames, (std::set<std::string>{"analysis_Za_merged", "analysis_simPdf", "model"})) << exported;
-   RooWorkspace ws2;
-   ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;
+   Imported ws2{exported};
    EXPECT_NEAR(identicalComponentsNLL(ws2), nllAll, 1e-10 * std::abs(nllAll));
-   const std::string exported2 = RooJSONFactoryWSTool{ws2}.exportJSONtoString();
-   RooWorkspace ws3;
-   ASSERT_TRUE(RooJSONFactoryWSTool{ws3}.importJSONfromString(exported2)) << exported2;
-   EXPECT_EQ(RooJSONFactoryWSTool{ws3}.exportJSONtoString(), exported2);
+   EXPECT_EQ(toJSON(ws2), exported);
 
    // The data are written for the new model, also if the replaced combined distribution sorts before it.
    {
@@ -8433,6 +8450,59 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
    EXPECT_DOUBLE_EQ(disjoint.data("combData")->sumEntries(), 4.0);
 }
 
+// Two components of array distributions over the same observable are identical if they have the same type and the
+// same fields after applying the defaults. Identical components are one object, which is written in each array.
+TEST(RooFitHS3, ArrayDistComponentIdentity)
+{
+   auto arrayOf = [](std::string const &name, std::string const &components, std::string const &defaults,
+                     std::string const &type = "gaussian_dist") {
+      return R"({"name": ")" + name + R"(", "type": "array_dist", "component_type": ")" + type + "\"" +
+             (defaults.empty() ? "" : R"(, "default_parameters": )" + defaults) + R"(, "components": [)" + components +
+             "]}";
+   };
+   auto twoArrays = [](std::string const &za, std::string const &zb, double min = -5) {
+      return document("0.3", {distributions({za, zb}), defaultDomain({axes({"g1", "t1"}, min, 5)})});
+   };
+   const std::string component = R"({"x": "g1", "mean": "t1"})";
+   const std::string unitWidth = R"({"sigma": 1.0})";
+
+   // The default width, and the same width written out.
+   Imported ws{
+      twoArrays(arrayOf("Za", component, unitWidth), arrayOf("Zb", R"({"x": "g1", "mean": "t1", "sigma": 1.0})", ""))};
+   RooAbsArg *shared = object<RooProdPdf>(ws, "Za")->pdfList().find("g1_constraint");
+   ASSERT_NE(shared, nullptr);
+   EXPECT_EQ(object<RooProdPdf>(ws, "Zb")->pdfList().find("g1_constraint"), shared);
+   Doc exported{ws};
+   for (const char *array : {"Za", "Zb"}) {
+      EXPECT_TRUE(matches(exported, std::string("distributions/") + array,
+                          R"({"type": "array_dist", "components": [{"x": "g1", "mean": "t1", "sigma": 1.0}]})"));
+   }
+   EXPECT_EQ(reexport(exported), exported.json());
+
+   // Another default, or another type.
+   const std::string notIdentical =
+      "is not identical to the component over the same observable of another array distribution";
+   expectImportThrowsWithError(
+      twoArrays(arrayOf("Za", component, unitWidth), arrayOf("Zb", component, R"({"sigma": 2.0})")), notIdentical);
+   expectImportThrowsWithError(twoArrays(arrayOf("Za", component, "", "poisson_continuous_dist"),
+                                         arrayOf("Zb", component, "", "poisson_dist"), 0),
+                               notIdentical);
+}
+
+// External constraints of a ModelConfig that are components of an array distribution are written as the array,
+// which needs all of its components to be external constraints.
+TEST(RooFitHS3, ArrayDistComponentsAsExternalConstraints)
+{
+   Imported ws{identicalComponentsJSON({{"Z", {1, 2, 3}}})};
+   auto &mc = modelConfig(ws, "analysis");
+   auto *array = object<RooProdPdf>(ws, "Z");
+   mc.SetExternalConstraints(RooArgSet{array->pdfList()});
+   EXPECT_TRUE(matches(Doc{ws}, "likelihoods/0", R"({"distributions": ["model"], "aux_distributions": ["Z"]})"));
+   mc.SetExternalConstraints(RooArgSet{*array->pdfList().at(0), *array->pdfList().at(1)});
+   expectExportThrowsWithError(ws, "it is written as a component of the array distribution 'Z', whose component "
+                                   "'gobs_3_constraint' is not an external constraint");
+}
+
 namespace {
 
 // A HistFactory workspace with the given channels, each with a signal scaled by `mu` and a background with the
@@ -8446,7 +8516,6 @@ makeMergeableHistFactoryWorkspace(std::string const &name,
 {
    using namespace RooStats::HistFactory;
    Measurement meas(name.c_str(), name.c_str());
-   meas.SetOutputFilePrefix("HS3Merge_" + name);
    meas.SetPOI("mu");
    meas.AddConstantParam("Lumi");
    meas.SetLumi(1.0);
@@ -8462,7 +8531,7 @@ makeMergeableHistFactoryWorkspace(std::string const &name,
       return h;
    };
    for (auto const &[channelName, own] : channels) {
-      const double shift = channelName.size() % 3;
+      const double shift = channelName.back() - 'A'; // the channels differ
       Channel channel(channelName);
       channel.SetData(hist("data_" + channelName, 22.0 + shift, 31.0 - shift));
       Sample signal("signal_" + channelName);
@@ -8482,7 +8551,8 @@ makeMergeableHistFactoryWorkspace(std::string const &name,
       configure(meas);
    }
    RooHelpers::LocalChangeMsgLevel quiet(RooFit::WARNING, 0u, RooFit::ObjectHandling, false);
-   return std::unique_ptr<RooWorkspace>{RooStats::HistFactory::MakeModelAndMeasurementFast(meas)};
+   // Without writing files.
+   return std::unique_ptr<RooWorkspace>{RooStats::HistFactory::HistoToWorkspaceFactoryFast::MakeCombinedModel(meas)};
 }
 
 // The serialized children of `node`.
@@ -8628,7 +8698,8 @@ std::string mergeDocuments(std::string const &a, std::string b, bool renameColum
 
 // The NLL of the ModelConfig `mcName` of `ws` for the union of the data sets `dataNames`, at a point in which every
 // parameter is shifted away from its nominal value by `scale` times a step, such that every constraint term matters.
-// The parameters are the ones of `parameters` (the nuisance parameters of the ModelConfig by default) and "mu".
+// The parameters are the ones of `parameters` (the nuisance parameters of the ModelConfig by default), "mu" and the
+// luminosity, which is constant.
 double mergedHistFactoryNLL(RooWorkspace &ws, std::string const &mcName, std::vector<std::string> const &dataNames,
                             double scale = 1.0, std::set<std::string> parameters = {})
 {
@@ -8642,13 +8713,16 @@ double mergedHistFactoryNLL(RooWorkspace &ws, std::string const &mcName, std::ve
       }
    }
    ws.var("mu")->setVal(1.0 + 0.3 * scale);
-   // The value depends on the name only, to give the same point in workspaces with another order of the parameters.
+   ws.var("Lumi")->setVal(1.0 + 0.05 * scale);
+   // The steps follow the sorted names, to give the same point in workspaces with another order of the parameters.
+   const int steps[] = {1, -2, 2, -1};
+   std::size_t position = 0;
    for (std::string const &name : parameters) {
       RooRealVar *var = ws.var(name);
       if (!var) {
          return std::numeric_limits<double>::quiet_NaN();
       }
-      const int step = static_cast<int>(std::hash<std::string>{}(name) % 5) - 2;
+      const int step = steps[position++ % 4];
       // "+ 0.0" makes -0.0 (a negative step at scale 0) 0.0, which the export would write as it is.
       var->setVal(name.rfind("gamma", 0) == 0 ? 1.0 + 0.01 * step * scale : 0.1 * step * scale + 0.0);
    }
@@ -8721,32 +8795,21 @@ TEST(RooFitHS3, HistFactoryGammaAndLogNormSyst)
 // have identical components for them. HS3 composes a combined distribution by union, but the terms of a likelihood by
 // a plain product (PR #161), so the two models are joined in a combined distribution "joint", whose components
 // are their combined distributions, with the constraint terms as components paired with their data (as RooFit writes
-// them with exportConstraintData). RooFit flattens it into one RooSimultaneous over a RooSuperCategory, with the label
-// "" in a column that doesn't apply to a channel, and unites the arrays that share components into one, in which the
-// identical components are one object. The likelihood is that of a single HistFactory model with the channels of both
-// documents. Written back, the likelihood has one combined distribution and one data set. The two models as two terms
-// of the likelihood share variates, which is rejected, as is a combination in which the documents disagree on the
-// uncertainty of the luminosity.
+// them with exportConstraintData). RooFit flattens it into one RooSimultaneous over one category, and unites the
+// arrays that share components into one, in which the identical components are one object. The likelihood is that of
+// a single HistFactory model with the channels of both documents. Written back, the likelihood has one combined
+// distribution and one data set. The two models as two terms of the likelihood share variates, which is rejected, as
+// is a combination in which the documents disagree on the uncertainty of the luminosity.
 TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
 {
-   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
-
    auto wsA = makeMergeableHistFactoryWorkspace("A", {{"chA", "onlyA"}});
    auto wsB = makeMergeableHistFactoryWorkspace("B", {{"chB", "onlyB"}});
    auto wsAB = makeMergeableHistFactoryWorkspace("AB", {{"chA", "onlyA"}, {"chB", "onlyB"}});
-   auto wsB2 = makeMergeableHistFactoryWorkspace("B2", {{"chB", "onlyB"}}, 0.2);
    ASSERT_NE(wsA, nullptr);
    ASSERT_NE(wsB, nullptr);
    ASSERT_NE(wsAB, nullptr);
-   ASSERT_NE(wsB2, nullptr);
-   auto withConstraintData = [](RooWorkspace &ws) {
-      RooJSONFactoryWSTool::config().exportConstraintData = true;
-      std::string json = RooJSONFactoryWSTool{ws}.exportJSONtoString();
-      RooJSONFactoryWSTool::config().exportConstraintData = false;
-      return json;
-   };
-   const std::string jsonA = withConstraintData(*wsA);
-   const std::string jsonB = withConstraintData(*wsB);
+   const std::string jsonA = toJSON(*wsA, {exportConstraintData(true)});
+   const std::string jsonB = toJSON(*wsB, {exportConstraintData(true)});
 
    // The NLL differences between a point with shifted parameters and the nominal one: the constraint terms are
    // channels with data in the combination and constraint terms in the single model, which differs by a constant.
@@ -8762,8 +8825,7 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
    for (bool renameColumn : {false, true}) {
       SCOPED_TRACE(renameColumn ? "a column per document" : "the same column");
       const std::string json = mergeDocuments(jsonA, jsonB, renameColumn, /*nested=*/true);
-      RooWorkspace ws;
-      ASSERT_TRUE(RooJSONFactoryWSTool{ws}.importJSONfromString(json)) << json;
+      Imported ws{json};
 
       // The identical components of the two arrays are one object, which the merged array has once.
       auto *arrayA = dynamic_cast<RooProdPdf *>(ws.pdf("simPdf_gaussian_constraints"));
@@ -8779,6 +8841,7 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
       auto *simPdf = dynamic_cast<RooSimultaneous *>(mc->GetPdf());
       ASSERT_NE(simPdf, nullptr);
       EXPECT_STREQ(simPdf->GetName(), "combination_simPdf");
+      EXPECT_NE(dynamic_cast<RooCategory const *>(&simPdf->indexCat()), nullptr);
       std::map<std::string, std::size_t> arrays; // component type -> number of components
       std::size_t channels = 0;
       for (auto const &state : simPdf->indexCat()) {
@@ -8803,7 +8866,7 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
 
       // Written back, the likelihood has one combined distribution and one data set, and the document reads back
       // with the same likelihood; from there on, it is stable.
-      const std::string exported = RooJSONFactoryWSTool{ws}.exportJSONtoString();
+      const std::string exported = toJSON(ws);
       auto tree = RooFit::Detail::JSONTree::create(exported);
       auto const &likelihoods = tree->rootnode()["likelihoods"];
       ASSERT_EQ(likelihoods.num_children(), 1u) << exported;
@@ -8818,22 +8881,16 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
       }
       EXPECT_EQ(types, (std::map<std::string, int>{{"combined_dist", 1}, {"array_dist", 3}, {"histfactory_dist", 2}}))
          << exported;
-      RooWorkspace ws2;
-      ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;
+      Imported ws2{exported};
       EXPECT_NEAR(nllDifference(ws2, "combination", "combination_data"), expected, 1e-8 * std::abs(expected) + 1e-9);
-      const std::string exported2 = RooJSONFactoryWSTool{ws2}.exportJSONtoString();
-      RooWorkspace ws3;
-      ASSERT_TRUE(RooJSONFactoryWSTool{ws3}.importJSONfromString(exported2)) << exported2;
-      EXPECT_EQ(RooJSONFactoryWSTool{ws3}.exportJSONtoString(), exported2);
+      EXPECT_EQ(toJSON(ws2), exported);
    }
 
    // The two models as two terms of the likelihood: the shared constraints would enter twice.
-   expectImportThrowsWithError(
-      mergeDocuments(RooJSONFactoryWSTool{*wsA}.exportJSONtoString(), RooJSONFactoryWSTool{*wsB}.exportJSONtoString()),
-      "is shared by the terms");
+   expectImportThrowsWithError(mergeDocuments(toJSON(*wsA), toJSON(*wsB)), "is shared by the terms");
 
    // The single model is written as one combined distribution with one array per type of constraint.
-   auto tree = RooFit::Detail::JSONTree::create(RooJSONFactoryWSTool{*wsAB}.exportJSONtoString());
+   auto tree = RooFit::Detail::JSONTree::create(toJSON(*wsAB));
    std::map<std::string, int> types;
    for (auto const &dist : tree->rootnode()["distributions"].children()) {
       ++types[dist["type"].val()];
@@ -8841,10 +8898,12 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
    EXPECT_EQ(types, (std::map<std::string, int>{{"combined_dist", 1}, {"array_dist", 2}, {"histfactory_dist", 2}}));
 
    // If the documents disagree on the uncertainty of the luminosity, the combination is rejected rather than having
-   // one of the two constraints or both: here already because the range of the observable 'nominalLumi' differs (its
-   // components would not be identical either).
-   expectImportThrowsWithError(mergeDocuments(jsonA, withConstraintData(*wsB2), false, true),
-                               "the axis 'nominalLumi' of the data set");
+   // one of the two constraints or both: the components over 'nominalLumi' are not identical.
+   expectImportThrowsWithError(
+      mergeDocuments(jsonA, replaced(jsonB, R"("sigma":0.1,"x":"nominalLumi")", R"("sigma":0.2,"x":"nominalLumi")"),
+                     false, true),
+      "the variate 'nominalLumi' is shared by the terms 'simPdf_gaussian_constraints[nominalLumi]' and "
+      "'simPdf_gaussian_constraints_B[nominalLumi]'");
 }
 
 // RooFit only unites identical components of array distributions. Any other distribution it evaluates wherever it
@@ -8901,8 +8960,6 @@ TEST(RooFitHS3, IdenticalFactorsThatAreNotUnited)
 // that of both terms. Written back, it has one combined distribution. The analyses of one likelihood share both.
 TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
 {
-   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
-
    const std::string json = R"({
   "metadata": {"hs3_version": "0.3"},
   "distributions": [
@@ -8927,8 +8984,7 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
   "likelihoods": [{"name": "lh", "distributions": ["sim", "g3"], "data": ["dsim", "d3"]}],
   "analyses": [{"name": "an", "likelihood": "lh", "parameters_of_interest": ["mu"], "domains": ["default_domain"]}]
 })";
-   RooWorkspace ws;
-   ASSERT_TRUE(RooJSONFactoryWSTool{ws}.importJSONfromString(json));
+   Imported ws{json};
    auto *mc = dynamic_cast<RooFit::ModelConfig *>(ws.obj("an"));
    ASSERT_NE(mc, nullptr);
    auto *simPdf = dynamic_cast<RooSimultaneous *>(mc->GetPdf());
@@ -8965,16 +9021,15 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
    EXPECT_NEAR(nll->getVal() - atFirst, nllOfTerms(-0.4) - nllOfTerms(0.3), 1e-9);
 
    // Written back: one likelihood with one combined distribution and one data set, which reads back to the same model.
-   const std::string exported = RooJSONFactoryWSTool{ws}.exportJSONtoString();
+   const std::string exported = toJSON(ws);
    auto tree = RooFit::Detail::JSONTree::create(exported);
    ASSERT_EQ(tree->rootnode()["likelihoods"].num_children(), 1u) << exported;
    auto const &lh = tree->rootnode()["likelihoods"].child(0);
    EXPECT_EQ(childrenJSON(lh["distributions"]), std::vector<std::string>{"\"an_simPdf\""}) << exported;
    EXPECT_EQ(childrenJSON(lh["data"]), std::vector<std::string>{"\"an_data\""}) << exported;
    EXPECT_NE(exported.find(R"("key":["g3"])"), std::string::npos) << exported;
-   RooWorkspace ws2;
-   ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;
-   EXPECT_EQ(RooJSONFactoryWSTool{ws2}.exportJSONtoString(), exported);
+   Imported ws2{exported};
+   EXPECT_EQ(toJSON(ws2), exported);
 
    // The merged data set keeps the errors of binned data.
    {
