@@ -6109,6 +6109,73 @@ TEST(RooFitHS3, CombinedDataPairing)
                          "because 'simPdf' has no component for it"));
 }
 
+// A component that is a combined distribution itself is paired with a sub-data set that is a combined data set
+// (HS3 #161), and the same rules apply to this pair. Without a sub-data set for it, the nested distribution is
+// unobserved, and the other components keep their data.
+TEST(RooFitHS3, NestedCombinedDataPairing)
+{
+   // "joint" has the combined distribution "inner" (components for the labels a and b, extended or not) and g_c. It
+   // is paired with "obs", which has `dataOfInner` for "inner", if given, and d_c. The combined data set "obsInner"
+   // has sub-data sets for `innerLabels`.
+   auto makeJSON = [](bool extended, std::vector<std::string> const &innerLabels,
+                      std::string const &dataOfInner = "obsInner") {
+      const std::string prefix = extended ? "e_" : "g_";
+      std::vector<std::string> dists;
+      std::vector<std::string> data{unbinnedData("d_plain", "x_a", "[5.0]")};
+      for (std::string const label : {"a", "b", "c"}) {
+         dists.push_back(R"({"name": "g_)" + label + R"(", "type": "gaussian_dist", "x": "x_)" + label +
+                         R"(", "mean": 4.0, "sigma": 1.0})");
+         dists.push_back(R"({"name": "e_)" + label + R"(", "type": "rate_extended_dist", "dist": "g_)" + label +
+                         R"(", "rate": "n_)" + label + "\"}");
+         data.push_back(unbinnedData("d_" + label, "x_" + label, "[5.0]"));
+      }
+      dists.push_back(R"({"name": "inner", "type": "combined_dist", "columns": ["sample"], "components": [)"
+                      R"({"key": ["a"], "dist": ")" +
+                      prefix + R"(a"}, {"key": ["b"], "dist": ")" + prefix + R"(b"}]})");
+      dists.push_back(R"({"name": "joint", "type": "combined_dist", "columns": ["part"], "components": [)"
+                      R"({"key": ["x"], "dist": "inner"}, {"key": ["y"], "dist": "g_c"}]})");
+      std::vector<std::string> innerComponents;
+      for (std::string const &label : innerLabels) {
+         innerComponents.push_back(R"({"key": [")" + label + R"("], "dataset": "d_)" + label + "\"}");
+      }
+      data.push_back(R"({"name": "obsInner", "type": "combined", "columns": ["sample"], "components": [)" +
+                     join(innerComponents) + "]}");
+      data.push_back(R"({"name": "obs", "type": "combined", "columns": ["part"], "components": [)" +
+                     join({dataOfInner.empty() ? "" : R"({"key": ["x"], "dataset": ")" + dataOfInner + "\"}",
+                           R"({"key": ["y"], "dataset": "d_c"})"}) +
+                     "]}");
+      return document("0.3", {defaultDomain({axes({"x_a", "x_b", "x_c"}, 0, 10), axes({"n_a", "n_b", "n_c"}, 0, 100),
+                                             R"({"name": "sample", "categories": ["a", "b"]})",
+                                             R"({"name": "part", "categories": ["x", "y"]})"}),
+                              distributions(dists), section("data", data),
+                              R"("likelihoods": [{"name": "nll", "distributions": ["joint"], "data": ["obs"]}])",
+                              R"("analyses": [{"name": "fit", "likelihood": "nll", "domains": ["default_domain"]}])"});
+   };
+
+   {
+      Imported ws{makeJSON(true, {"a", "b"})};
+      EXPECT_EQ(ws.warnings, "");
+      ASSERT_NE(ws.data("fit_data"), nullptr);
+      EXPECT_EQ(ws.data("fit_data")->numEntries(), 3);
+   }
+   // An extended component of the nested distribution without sub-data set would add its expected events.
+   expectImportThrowsWithError(makeJSON(true, {"a"}),
+                               "the combined data set 'obsInner' has no sub-data set for the key [\"b\"] of the "
+                               "extended component 'e_b' of 'inner'");
+   // The nested distribution needs a combined data set.
+   expectImportThrowsWithError(makeJSON(false, {"a", "b"}, "d_plain"),
+                               "the combined data set 'obs' pairs the component 'inner' of 'joint' with the data set "
+                               "'d_plain', but only one of the two is combined");
+   // No sub-data set for the nested distribution: its channels have no entries, the other one has its entry.
+   {
+      Imported ws{makeJSON(false, {"a", "b"}, "")};
+      EXPECT_THAT(ws.warnings, HasSubstr("the combined data set 'obs' has no sub-data set for the key [\"x\"] of the "
+                                         "component 'inner' of 'joint'"));
+      ASSERT_NE(ws.data("fit_data"), nullptr);
+      EXPECT_EQ(ws.data("fit_data")->numEntries(), 1);
+   }
+}
+
 // The names of a RooSimultaneous and of a combined data set are part of the standard document now, not of
 // misc.ROOT_internal: a document without "misc" imports with the same names, and the ModelConfig finds its pdf
 // through the likelihood.

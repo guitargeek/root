@@ -993,8 +993,10 @@ void requirePdf(RooAbsArg const *arg, std::string const &what)
 // RooFit has no notion of an unobserved component: a key without sub-data set is a channel without entries, which
 // adds the expected number of events of an extended component to the likelihood. That changes the fit, so it is an
 // error (https://github.com/root-project/root/issues/24004). For a non-extended component it changes nothing, and a
-// sub-data set without component is ignored by RooFit; both are reported as warnings.
-void checkCombinedPairing(RooSimultaneous const &simPdf, std::string const &dataName, HS3::CombinedData const &data)
+// sub-data set without component is ignored by RooFit; both are reported as warnings. A component that is a combined
+// distribution itself is paired with a sub-data set that is a combined data set, and checked in the same way.
+void checkCombinedPairing(HS3Document const &doc, RooSimultaneous const &simPdf, std::string const &dataName,
+                          HS3::CombinedData const &data)
 {
    std::vector<RooCategory const *> columns = selectionColumns(simPdf.indexCat());
    const std::vector<std::string> columnNames = namesOf(columns);
@@ -1004,14 +1006,14 @@ void checkCombinedPairing(RooSimultaneous const &simPdf, std::string const &data
       RooJSONFactoryWSTool::error("the likelihood pairs '" + std::string(simPdf.GetName()) +
                                   "' with the combined data set '" + dataName + "', but their columns differ");
    }
-   // The keys of the data, each as a map from the column to the label.
-   std::set<std::map<std::string, std::string>> dataKeys;
+   // The keys of the data, each as a map from the column to the label, with the sub-data set.
+   std::map<std::map<std::string, std::string>, std::string> dataKeys;
    for (auto const &component : data.components) {
       std::map<std::string, std::string> key;
       for (std::size_t i = 0; i < data.columns.size(); ++i) {
          key[data.columns[i]] = component.key[i];
       }
-      dataKeys.insert(key);
+      dataKeys[key] = component.ref.name;
    }
    auto keyToString = [&](std::map<std::string, std::string> const &key) {
       std::vector<std::string> labels;
@@ -1031,7 +1033,16 @@ void checkCombinedPairing(RooSimultaneous const &simPdf, std::string const &data
          key[columnNames[i]] = labels[i];
       }
       pdfKeys.insert(key);
-      if (dataKeys.count(key) > 0) {
+      if (auto found = dataKeys.find(key); found != dataKeys.end()) {
+         auto const *inner = dynamic_cast<RooSimultaneous const *>(component);
+         auto const *innerData = HS3::find<HS3::CombinedData>(doc.data, found->second);
+         if (inner && innerData) {
+            checkCombinedPairing(doc, *inner, found->second, *innerData);
+         } else if (inner || innerData) {
+            RooJSONFactoryWSTool::error("the combined data set '" + dataName + "' pairs the component '" +
+                                        component->GetName() + "' of '" + simPdf.GetName() + "' with the data set '" +
+                                        found->second + "', but only one of the two is " + "combined");
+         }
          continue;
       }
       if (component->canBeExtended()) {
@@ -1046,7 +1057,7 @@ void checkCombinedPairing(RooSimultaneous const &simPdf, std::string const &data
                                     component->GetName() + "' of '" + simPdf.GetName() +
                                     "', which RooFit treats as present and empty.");
    }
-   for (auto const &key : dataKeys) {
+   for (auto const &[key, subData] : dataKeys) {
       if (pdfKeys.count(key) == 0) {
          RooJSONFactoryWSTool::warning("RooFitHS3: the sub-data set for the key " + keyToString(key) +
                                        " of the combined data set '" + dataName + "' is ignored, because '" +
@@ -1322,30 +1333,15 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       collect(i, pdf, {});
    }
 
-   // The data: every term must be paired with a data set that has the columns of its channels.
+   // The data set of each term, if it has one. A channel has the entries with its labels; it has none if the data set
+   // lacks one of its columns, like that of a nested combined distribution that the data set has no component for.
    std::vector<std::unique_ptr<RooAbsData> *> termData;
-   for (std::size_t i = 0; i < terms.size(); ++i) {
-      auto const *dataRef = std::get_if<HS3::DataRef>(&terms[i]->data);
-      auto found = dataRef ? std::find_if(datasets.begin(), datasets.end(),
-                                          [&](auto const &d) { return d && d->GetName() == dataRef->name; })
-                           : datasets.end();
-      if (found == datasets.end()) {
-         termData.clear();
-         break;
-      }
-      bool complete = true;
-      for (Channel const &channel : channels) {
-         for (auto const &item : channel.labels) {
-            complete &= channel.term != i || (*found)->get()->find(item.first.c_str()) != nullptr;
-         }
-      }
-      if (!complete) {
-         termData.clear();
-         break;
-      }
-      termData.push_back(&*found);
+   bool hasData = false;
+   for (HS3::LikelihoodTerm const *term : terms) {
+      auto const *dataRef = std::get_if<HS3::DataRef>(&term->data);
+      termData.push_back(dataRef ? findDataset(datasets, dataRef->name) : nullptr);
+      hasData |= termData.back() != nullptr;
    }
-   // The entries of the data of each channel, by the labels of the columns of its term.
    auto channelOf = [&](std::size_t term, RooArgSet const &values) -> std::size_t {
       for (std::size_t c = 0; c < channels.size(); ++c) {
          if (channels[c].term != term) {
@@ -1418,6 +1414,9 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       std::vector<int> entries(channels.size(), 0);
       std::vector<bool> unitWeights(channels.size(), true);
       for (std::size_t i = 0; i < termData.size(); ++i) {
+         if (!termData[i]) {
+            continue;
+         }
          RooAbsData &data = **termData[i];
          for (int entry = 0; entry < data.numEntries(); ++entry) {
             std::size_t const c = channelOf(i, *data.get(entry));
@@ -1563,7 +1562,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       }
    }
    auto *result = static_cast<RooSimultaneous *>(workspace.pdf(simPdfName));
-   if (termData.empty()) {
+   if (!hasData) {
       return result;
    }
 
@@ -1575,6 +1574,9 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    bool weighted = false;
    std::string weightName = RooFit::WeightVar().getString(0);
    for (auto const *data : termData) {
+      if (!data) {
+         continue;
+      }
       vars.add(*(*data)->get(), /*silent=*/true);
       weighted |= (*data)->isWeighted();
       if (auto *ds = dynamic_cast<RooDataSet const *>(data->get()); ds && ds->isWeighted()) {
@@ -1595,6 +1597,9 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    RooArgSet row;
    merged->get()->snapshot(row);
    for (std::size_t i = 0; i < terms.size(); ++i) {
+      if (!termData[i]) {
+         continue;
+      }
       RooAbsData &data = **termData[i];
       for (int entry = 0; entry < data.numEntries(); ++entry) {
          RooArgSet const &values = *data.get(entry);
@@ -1659,6 +1664,9 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       analysesOfLikelihood += other.likelihood.name == analysis.likelihood.name;
    }
    for (auto *data : termData) {
+      if (!data) {
+         continue;
+      }
       std::size_t uses = 0;
       for (HS3::Likelihood const &likelihood : doc.likelihoods) {
          for (HS3::LikelihoodTerm const &term : likelihood.terms) {
@@ -1850,7 +1858,7 @@ void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWo
          continue;
       }
       if (auto const *combined = HS3::find<HS3::CombinedData>(doc.data, dataRef->name)) {
-         checkCombinedPairing(*simPdf, dataRef->name, *combined);
+         checkCombinedPairing(doc, *simPdf, dataRef->name, *combined);
       }
    }
 
