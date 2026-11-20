@@ -1273,10 +1273,13 @@ void requireNoSharedArrayComponents(RooSimultaneous const &simPdf)
 
 // RooFit has one pdf per ModelConfig: the terms of a likelihood become one RooSimultaneous `<analysis>_simPdf`. Its
 // channels are the components of the terms that are combined distributions, flattened also where a component is a
-// combined distribution itself (HS3 #161), and the other terms. Its index has the columns of all combined
-// distributions, with the label "" in a column that a channel doesn't have (HS3 allows relabelling), and the column
-// `<analysis>_categoryIndex`, labelled with the names of the terms, if there is a term that is not a combined
-// distribution or if the channels can't be told apart without it. Several columns are a RooSuperCategory.
+// combined distribution itself (HS3 #161), and the other terms.
+//
+// Its index is one category with a state per channel, as RooStats expects: the new category
+// `<analysis>_categoryIndex` (HS3 allows relabelling), which no other model has, so that the export finds the model
+// of the merged data set by it. The state of a channel is the name of its term if that is no combined distribution,
+// and else its labels joined by "_", from the outermost combined distribution inwards, after the name of its term if
+// needed to tell the channels apart.
 //
 // Within a combined distribution, identical factors enter once (union composition). RooFit finds a constraint term
 // that several channels contain once, but array distributions that are channels of their own would each be evaluated
@@ -1286,9 +1289,10 @@ void requireNoSharedArrayComponents(RooSimultaneous const &simPdf)
 // (HS3): the variates of different terms are distinct, which the import has checked, so that the flattening adds no
 // union across terms.
 //
-// The data sets paired with the terms become one data set `<analysis>_data` with these columns, which replaces them
-// unless another likelihood or analysis uses them. The columns are added to `observables`. The terms that the new
-// RooSimultaneous replaces are marked as helpers, which the export only writes if something else uses them.
+// The data sets paired with the terms become one data set `<analysis>_data` with the index and their variables,
+// which replaces them unless another likelihood uses them. `observables` gets the index in place of the columns of
+// the combined distributions. The terms that the new RooSimultaneous replaces are marked as helpers, which the
+// export only writes if something else uses them.
 //
 // Returns nullptr if the likelihood has a single term that needs none of this.
 RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis const &analysis, RooWorkspace &workspace,
@@ -1296,41 +1300,39 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
                                        std::vector<std::unique_ptr<RooAbsData>> &datasets, RooArgSet &observables)
 {
    std::string const &analysisName = analysis.name;
+   using Labels = std::vector<std::pair<std::string, std::string>>; // column and label, outermost first
    struct Channel {
       std::size_t term;
-      std::map<std::string, std::string> labels; // by column
+      Labels labels;
       RooAbsPdf *pdf;
    };
    std::vector<Channel> channels;
-   std::set<std::string> innerColumns;
-   bool plainTerm = false;
+   std::set<std::string> flattenedColumns;
    bool nested = false;
-   std::function<void(std::size_t, RooAbsPdf *, std::map<std::string, std::string> const &)> collect =
-      [&](std::size_t term, RooAbsPdf *pdf, std::map<std::string, std::string> const &labels) {
-         auto *sim = dynamic_cast<RooSimultaneous *>(pdf);
-         if (!sim) {
-            channels.push_back({term, labels, pdf});
-            return;
-         }
-         nested |= !labels.empty();
-         std::vector<RooCategory const *> const columns = selectionColumns(sim->indexCat());
-         for (RooCategory const *column : columns) {
-            innerColumns.insert(column->GetName());
-         }
-         for (std::vector<std::string> const &key : selectionKeys(columns)) {
-            if (RooAbsPdf *component = sim->getPdf(selectionLabel(sim->indexCat(), columns, key))) {
-               std::map<std::string, std::string> inner = labels;
-               for (std::size_t k = 0; k < columns.size(); ++k) {
-                  inner.emplace(columns[k]->GetName(), key[k]);
-               }
-               collect(term, component, inner);
+   std::function<void(std::size_t, RooAbsPdf *, Labels const &)> collect = [&](std::size_t term, RooAbsPdf *pdf,
+                                                                               Labels const &labels) {
+      auto *sim = dynamic_cast<RooSimultaneous *>(pdf);
+      if (!sim) {
+         channels.push_back({term, labels, pdf});
+         return;
+      }
+      nested |= !labels.empty();
+      std::vector<RooCategory const *> const columns = selectionColumns(sim->indexCat());
+      for (RooCategory const *column : columns) {
+         flattenedColumns.insert(column->GetName());
+      }
+      for (std::vector<std::string> const &key : selectionKeys(columns)) {
+         if (RooAbsPdf *component = sim->getPdf(selectionLabel(sim->indexCat(), columns, key))) {
+            Labels inner = labels;
+            for (std::size_t k = 0; k < columns.size(); ++k) {
+               inner.emplace_back(columns[k]->GetName(), key[k]);
             }
+            collect(term, component, inner);
          }
-      };
+      }
+   };
    for (std::size_t i = 0; i < terms.size(); ++i) {
-      RooAbsPdf *pdf = workspace.pdf(terms[i]->distribution.name);
-      plainTerm |= !dynamic_cast<RooSimultaneous *>(pdf);
-      collect(i, pdf, {});
+      collect(i, workspace.pdf(terms[i]->distribution.name), {});
    }
 
    // The data set of each term, if it has one. A channel has the entries with its labels; it has none if the data set
@@ -1342,6 +1344,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       termData.push_back(dataRef ? findDataset(datasets, dataRef->name) : nullptr);
       hasData |= termData.back() != nullptr;
    }
+   // The entries of the data of each channel, by the labels of the columns of its term.
    auto channelOf = [&](std::size_t term, RooArgSet const &values) -> std::size_t {
       for (std::size_t c = 0; c < channels.size(); ++c) {
          if (channels[c].term != term) {
@@ -1465,96 +1468,76 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       return nullptr;
    }
 
-   // The column of the terms is needed if the labels of the other columns don't tell the channels apart. A term that
-   // is not combined has no labels at all; with the column of the terms, an empty label is never the only one of a
-   // key, which would be the label of a RooSimultaneous over a single RooCategory.
-   bool unique = !plainTerm;
-   std::set<std::vector<std::string>> innerKeys;
+   // The channels of the new RooSimultaneous and their states: plain, with the name of the term, or numbered.
+   std::vector<std::size_t> live;
    for (std::size_t c = 0; c < channels.size(); ++c) {
-      if (isReplaced(c)) {
-         continue;
+      if (!isReplaced(c)) {
+         live.push_back(c);
       }
-      std::vector<std::string> key;
-      for (std::string const &column : innerColumns) {
-         auto found = channels[c].labels.find(column);
-         key.push_back(found == channels[c].labels.end() ? "" : found->second);
-      }
-      unique = innerKeys.insert(key).second && unique;
    }
-   std::string const termColumn = analysisName + "_categoryIndex";
-   if (!unique) {
-      RooCategory outer{termColumn.c_str(), termColumn.c_str()};
-      for (std::size_t i = 0; i < terms.size(); ++i) {
-         outer.defineType(terms[i]->distribution.name, static_cast<int>(i));
-      }
-      workspace.import(outer, RooFit::Silence());
-   }
-
-   std::vector<RooCategory *> columns;
-   for (std::string const &column : innerColumns) {
-      columns.push_back(workspace.cat(column));
-   }
-   if (!unique) {
-      columns.push_back(workspace.cat(termColumn));
-   }
-   std::sort(columns.begin(), columns.end(),
-             [](RooCategory const *l, RooCategory const *r) { return std::strcmp(l->GetName(), r->GetName()) < 0; });
-   std::vector<RooCategory const *> const constColumns(columns.begin(), columns.end());
-
-   // The key of a channel: the name of its term, its labels, and "" for the columns it doesn't have.
-   auto keyOf = [&](Channel const &channel) {
-      std::vector<std::string> key;
-      for (RooCategory *column : columns) {
-         if (column->GetName() == termColumn) {
-            key.push_back(terms[channel.term]->distribution.name);
-            continue;
+   std::vector<std::string> stateOf(channels.size());
+   auto setStates = [&](int mode) {
+      std::set<std::string> states;
+      bool unique = true;
+      for (std::size_t c : live) {
+         Channel const &channel = channels[c];
+         std::string &state = stateOf[c];
+         state = channel.labels.empty() || mode > 0 ? terms[channel.term]->distribution.name : "";
+         for (auto const &item : channel.labels) {
+            state += (state.empty() ? "" : "_") + item.second;
          }
-         auto found = channel.labels.find(column->GetName());
-         if (found != channel.labels.end()) {
-            key.push_back(found->second);
-            continue;
+         if (mode > 1) {
+            state += "_" + std::to_string(states.size());
          }
-         if (!column->hasLabel("")) {
-            column->defineType("");
-         }
-         key.push_back("");
+         unique = states.insert(state).second && unique;
       }
-      return key;
+      return unique;
    };
-
-   std::unique_ptr<RooSuperCategory> superCat;
-   RooAbsCategoryLValue *indexCat = columns.front();
-   if (columns.size() > 1) {
-      RooArgSet inputs;
-      for (RooCategory *column : columns) {
-         inputs.add(*column);
-      }
-      std::string const indexName = analysisName + "_index";
-      superCat = std::make_unique<RooSuperCategory>(indexName.c_str(), indexName.c_str(), inputs);
-      indexCat = superCat.get();
+   for (int mode = 0; !setStates(mode); ++mode) {
    }
-   std::map<std::string, RooAbsPdf *> pdfMap;
-   for (std::size_t c = 0; c < channels.size(); ++c) {
-      RooAbsPdf *pdf = channels[c].pdf;
-      if (isReplaced(c)) {
-         continue;
+   // The names of the new objects must be free: an object of the document with such a name would be taken for them.
+   auto requireFreeName = [&](std::string const &name) {
+      if (workspace.arg(name.c_str()) || workspace.data(name.c_str()) || findDataset(datasets, name)) {
+         RooJSONFactoryWSTool::error("RooFit needs the name '" + name + "' for the model of the analysis '" +
+                                     analysisName + "', which combines the terms of its likelihood, but there is " +
+                                     "an object of that name already");
       }
+   };
+   std::string const indexName = analysisName + "_categoryIndex";
+   requireFreeName(indexName);
+   {
+      RooCategory newIndex{indexName.c_str(), indexName.c_str()};
+      for (std::size_t c : live) {
+         newIndex.defineType(stateOf[c]);
+      }
+      workspace.import(newIndex, RooFit::Silence());
+   }
+   RooCategory *index = workspace.cat(indexName.c_str());
+
+   std::map<std::string, RooAbsPdf *> pdfMap;
+   for (std::size_t c : live) {
+      RooAbsPdf *pdf = channels[c].pdf;
       if (mergedInto.count(c)) {
          // The united array: the union of the components, one object each.
          std::string const name = analysisName + "_" + pdf->GetName() + "_merged";
+         requireFreeName(name);
          RooProdPdf merged{name.c_str(), name.c_str(), mergedComponents[c]};
          merged.setAttribute(arrayDistTag);
          workspace.import(merged, RooFit::RecycleConflictNodes(true), RooFit::Silence(true));
          pdf = workspace.pdf(name);
       }
-      pdfMap[selectionLabel(*indexCat, constColumns, keyOf(channels[c]))] = pdf;
+      pdfMap[stateOf[c]] = pdf;
    }
    std::string const simPdfName = analysisName + "_simPdf";
-   RooSimultaneous simPdf{simPdfName.c_str(), simPdfName.c_str(), pdfMap, *indexCat};
+   requireFreeName(simPdfName);
+   RooSimultaneous simPdf{simPdfName.c_str(), simPdfName.c_str(), pdfMap, *index};
    workspace.import(simPdf, RooFit::RecycleConflictNodes(true), RooFit::Silence(true));
-   for (RooCategory *column : columns) {
-      observables.add(*column, /*silent=*/true);
+   for (std::string const &column : flattenedColumns) {
+      if (RooAbsArg *arg = observables.find(column.c_str())) {
+         observables.remove(*arg);
+      }
    }
+   observables.add(*index, /*silent=*/true);
    // The terms that the RooSimultaneous replaces are written only if something else uses them.
    for (HS3::LikelihoodTerm const *term : terms) {
       if (auto *sim = dynamic_cast<RooSimultaneous *>(workspace.pdf(term->distribution.name))) {
@@ -1566,24 +1549,27 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       return result;
    }
 
-   RooArgSet columnClones; // owns the clones; `vars` also lists the variables of the data sets
-   for (RooCategory const *column : columns) {
-      columnClones.addClone(*column);
-   }
-   RooArgSet vars{columnClones};
+   RooArgSet indexClone; // owns the clone; `vars` also lists the variables of the data sets
+   indexClone.addClone(*index);
+   RooArgSet vars{indexClone};
    bool weighted = false;
    std::string weightName = RooFit::WeightVar().getString(0);
    for (auto const *data : termData) {
       if (!data) {
          continue;
       }
-      vars.add(*(*data)->get(), /*silent=*/true);
+      for (RooAbsArg *var : *(*data)->get()) {
+         if (!flattenedColumns.count(var->GetName())) {
+            vars.add(*var, /*silent=*/true);
+         }
+      }
       weighted |= (*data)->isWeighted();
       if (auto *ds = dynamic_cast<RooDataSet const *>(data->get()); ds && ds->isWeighted()) {
          weightName = ds->weightVar()->GetName();
       }
    }
    std::string const dataName = analysisName + "_data";
+   requireFreeName(dataName);
    std::unique_ptr<RooDataSet> merged;
    if (weighted) {
       RooRealVar weightVar{weightName.c_str(), weightName.c_str(), 1.0};
@@ -1592,10 +1578,16 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    } else {
       merged = std::make_unique<RooDataSet>(dataName.c_str(), dataName.c_str(), vars);
    }
-   // The entries of the merged array channels, combined into one per merged array.
-   std::map<std::size_t, std::unique_ptr<RooArgSet>> mergedEntries;
+   auto precise = [](double value) {
+      char buffer[32];
+      std::snprintf(buffer, sizeof(buffer), "%.17g", value);
+      return std::string{buffer};
+   };
+   // The entries of the united array channels, combined into one per united array.
+   std::map<std::size_t, std::unique_ptr<RooArgSet>> unitedEntries;
    RooArgSet row;
    merged->get()->snapshot(row);
+   auto &indexOfRow = static_cast<RooCategory &>(row[index->GetName()]);
    for (std::size_t i = 0; i < terms.size(); ++i) {
       if (!termData[i]) {
          continue;
@@ -1605,8 +1597,11 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          RooArgSet const &values = *data.get(entry);
          const double weight = data.weight();
          std::size_t const c = channelOf(i, values);
+         if (c == channels.size()) {
+            continue; // no component for this entry, see checkCombinedPairing()
+         }
          if (auto found = mergedInto.find(c); found != mergedInto.end()) {
-            std::unique_ptr<RooArgSet> &combined = mergedEntries[found->second];
+            std::unique_ptr<RooArgSet> &combined = unitedEntries[found->second];
             if (!combined) {
                combined = std::make_unique<RooArgSet>();
                values.snapshot(*combined);
@@ -1620,7 +1615,8 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
                if (real && knownReal && real->getVal() != knownReal->getVal()) {
                   RooJSONFactoryWSTool::error("the observed value of '" + std::string(value->GetName()) +
                                               "' differs between the data sets of the array distributions that " +
-                                              "share it in the likelihood of the analysis '" + analysisName + "'");
+                                              "share it in the likelihood of the analysis '" + analysisName +
+                                              "': " + precise(knownReal->getVal()) + " and " + precise(real->getVal()));
                }
                if (!known) {
                   combined->addClone(*value);
@@ -1629,23 +1625,13 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
             continue;
          }
          row.assign(values);
-         for (RooCategory const *column : columns) {
-            auto &cat = static_cast<RooCategory &>(row[column->GetName()]);
-            if (column->GetName() == termColumn) {
-               cat.setLabel(terms[i]->distribution.name.c_str());
-            } else if (!values.find(column->GetName())) {
-               cat.setLabel("");
-            }
-         }
+         indexOfRow.setLabel(stateOf[c].c_str());
          merged->add(row, weight);
       }
    }
-   for (auto const &[c, values] : mergedEntries) {
+   for (auto const &[c, values] : unitedEntries) {
       row.assign(*values);
-      std::vector<std::string> const key = keyOf(channels[c]);
-      for (std::size_t k = 0; k < columns.size(); ++k) {
-         static_cast<RooCategory &>(row[columns[k]->GetName()]).setLabel(key[k].c_str());
-      }
+      indexOfRow.setLabel(stateOf[c].c_str());
       merged->add(row, 1.0);
    }
 
@@ -1658,11 +1644,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    observables.removeAll();
    observables.add(mergedObservables);
 
-   // The data sets of the terms are replaced, unless something else uses them.
-   std::size_t analysesOfLikelihood = 0;
-   for (HS3::Analysis const &other : doc.analyses) {
-      analysesOfLikelihood += other.likelihood.name == analysis.likelihood.name;
-   }
+   // The data sets of the terms are replaced, unless another likelihood uses them.
    for (auto *data : termData) {
       if (!data) {
          continue;
@@ -1674,7 +1656,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
             uses += dataRef && dataRef->name == (*data)->GetName();
          }
       }
-      if (uses == 1 && analysesOfLikelihood == 1) {
+      if (uses == 1) {
          data->reset();
       }
    }
@@ -1682,10 +1664,14 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    return result;
 }
 
-// Import an analysis (likelihood + domains) as one or more ModelConfig objects into the workspace.
+// The model that flatModelOfLikelihood() made of a likelihood, with the observables.
+using FlatModels = std::map<std::string, std::pair<RooAbsPdf *, RooArgSet>>;
+
+// Import an analysis (likelihood + domains) as one or more ModelConfig objects into the workspace. The analyses of
+// one likelihood share its flat model and data set, kept in `flatModels`.
 void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWorkspace &workspace,
                     std::vector<std::unique_ptr<RooAbsData>> &datasets, std::set<std::string> const &bookkeepingColumns,
-                    std::set<std::string> const &auxiliaryMeasurements)
+                    std::set<std::string> const &auxiliaryMeasurements, FlatModels &flatModels)
 {
    std::string const &analysisName = analysis.name;
    auto foundInfo = doc.rooFit.modelConfigs.find(analysisName);
@@ -1830,9 +1816,15 @@ void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWo
       }
       extConstraints.add(*extConstraint);
    }
+   RooAbsPdf *pdf = mcInfo && mcInfo->pdfName ? workspace.pdf(*mcInfo->pdfName) : nullptr;
+   auto const flatModel = pdf ? flatModels.end() : flatModels.find(likelihood.name);
    RooArgSet observables;
+   if (flatModel != flatModels.end()) {
+      observables.add(flatModel->second.second);
+   }
    for (HS3::LikelihoodTerm const *term : nllTerms) {
-      if (auto const *dataRef = std::get_if<HS3::DataRef>(&term->data)) {
+      auto const *dataRef = std::get_if<HS3::DataRef>(&term->data);
+      if (dataRef && flatModel == flatModels.end()) {
          auto const *data = findDataset(datasets, dataRef->name);
          if (!data) {
             throw std::runtime_error("dataset '" + dataRef->name + "' cannot be found!");
@@ -1864,14 +1856,17 @@ void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWo
 
    // The pdf of the ModelConfig is the one named in the RooFit metadata, e.g. in files of ROOT before HS3 0.3 the
    // RooSimultaneous of the channels that the likelihood lists. Otherwise, it is the only term of the likelihood, or
-   // the union of its terms. Without terms, it is "simPdf".
-   RooAbsPdf *pdf = mcInfo && mcInfo->pdfName ? workspace.pdf(*mcInfo->pdfName) : nullptr;
+   // the flat model of its terms. Without terms, it is "simPdf".
    if (auto const *named = dynamic_cast<RooSimultaneous const *>(pdf)) {
       requireNoSharedArrayComponents(*named);
    }
-   if (!pdf && !nllTerms.empty()) {
+   if (flatModel != flatModels.end()) {
+      pdf = flatModel->second.first;
+   } else if (!pdf && !nllTerms.empty()) {
       pdf = flatModelOfLikelihood(doc, analysis, workspace, nllTerms, datasets, observables);
-      if (!pdf) {
+      if (pdf) {
+         flatModels.emplace(likelihood.name, std::make_pair(pdf, RooArgSet{observables}));
+      } else {
          pdf = workspace.pdf(nllTerms.front()->distribution.name);
       }
    } else if (!pdf) {
@@ -4216,8 +4211,9 @@ void RooJSONFactoryWSTool::importAllNodes(JSONNode &n)
    }
    assembleCombinedData(doc, _workspace, datasets);
 
+   FlatModels flatModels;
    for (auto const &analysis : doc.analyses) {
-      importAnalysis(doc, analysis, _workspace, datasets, bookkeepingColumns, auxiliary.terms);
+      importAnalysis(doc, analysis, _workspace, datasets, bookkeepingColumns, auxiliary.terms, flatModels);
    }
 
    combineDatasets(doc, datasets);

@@ -8319,7 +8319,8 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
    ASSERT_NE(mc, nullptr);
    auto *simPdf = dynamic_cast<RooSimultaneous *>(mc->GetPdf());
    ASSERT_NE(simPdf, nullptr);
-   EXPECT_EQ(simPdf->indexCat().size(), 3); // physics, Za, Zb; Zb has no pdf any more
+   EXPECT_STREQ(simPdf->indexCat().GetName(), "analysis_categoryIndex");
+   EXPECT_EQ(simPdf->indexCat().size(), 2); // physics and the united arrays
    auto *merged = dynamic_cast<RooProdPdf *>(simPdf->getPdf("Za"));
    ASSERT_NE(merged, nullptr);
    EXPECT_EQ(merged->pdfList().size(), 6u);
@@ -8873,9 +8874,9 @@ TEST(RooFitHS3, IdenticalFactorsThatAreNotUnited)
 }
 
 // A likelihood with a combined distribution and a distribution that is not combined, each with its data. RooFit has
-// one pdf per ModelConfig: a RooSimultaneous whose index has the column of the combined distribution and the column
-// `<analysis>_categoryIndex` of the terms, with the label "" in the former for the term that is not combined, and one
-// data set with both columns. The likelihood is that of both terms. Written back, it has one combined distribution.
+// one pdf per ModelConfig: a RooSimultaneous over the category `<analysis>_categoryIndex`, whose states are the labels
+// of the combined distribution and the name of the other term, and one data set with this column. The likelihood is
+// that of both terms. Written back, it has one combined distribution. The analyses of one likelihood share both.
 TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
 {
    RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
@@ -8911,12 +8912,13 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
    auto *simPdf = dynamic_cast<RooSimultaneous *>(mc->GetPdf());
    ASSERT_NE(simPdf, nullptr);
    EXPECT_STREQ(simPdf->GetName(), "an_simPdf");
-   // The columns sorted by name: "an_categoryIndex", "cat".
-   EXPECT_EQ(simPdf->getPdf("{sim;c1}"), ws.pdf("g1"));
-   EXPECT_EQ(simPdf->getPdf("{sim;c2}"), ws.pdf("g2"));
-   EXPECT_EQ(simPdf->getPdf("{g3;}"), ws.pdf("g3"));
+   EXPECT_NE(dynamic_cast<RooCategory const *>(&simPdf->indexCat()), nullptr);
+   EXPECT_STREQ(simPdf->indexCat().GetName(), "an_categoryIndex");
+   EXPECT_EQ(simPdf->getPdf("c1"), ws.pdf("g1"));
+   EXPECT_EQ(simPdf->getPdf("c2"), ws.pdf("g2"));
+   EXPECT_EQ(simPdf->getPdf("g3"), ws.pdf("g3"));
    EXPECT_NE(mc->GetObservables()->find("an_categoryIndex"), nullptr);
-   EXPECT_NE(mc->GetObservables()->find("cat"), nullptr);
+   EXPECT_EQ(mc->GetObservables()->find("cat"), nullptr);
    RooAbsData *data = ws.data("an_data");
    ASSERT_NE(data, nullptr);
    EXPECT_EQ(data->numEntries(), 6);
@@ -8940,16 +8942,42 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
    ws.var("mu")->setVal(-0.4);
    EXPECT_NEAR(nll->getVal() - atFirst, nllOfTerms(-0.4) - nllOfTerms(0.3), 1e-9);
 
-   // Written back: one likelihood with one combined distribution and one data set, with "" for the column that doesn't
-   // apply, which reads back to the same model.
+   // Written back: one likelihood with one combined distribution and one data set, which reads back to the same model.
    const std::string exported = RooJSONFactoryWSTool{ws}.exportJSONtoString();
    auto tree = RooFit::Detail::JSONTree::create(exported);
    ASSERT_EQ(tree->rootnode()["likelihoods"].num_children(), 1u) << exported;
    auto const &lh = tree->rootnode()["likelihoods"].child(0);
    EXPECT_EQ(childrenJSON(lh["distributions"]), std::vector<std::string>{"\"an_simPdf\""}) << exported;
    EXPECT_EQ(childrenJSON(lh["data"]), std::vector<std::string>{"\"an_data\""}) << exported;
-   EXPECT_NE(exported.find(R"("key":["g3",""])"), std::string::npos) << exported;
+   EXPECT_NE(exported.find(R"("key":["g3"])"), std::string::npos) << exported;
    RooWorkspace ws2;
    ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;
    EXPECT_EQ(RooJSONFactoryWSTool{ws2}.exportJSONtoString(), exported);
+
+   // A term with the name of a label: the states of the combined distribution get the name of their term.
+   {
+      Imported ambiguous{
+         replaced(replaced(json, R"("name": "g3")", R"("name": "c1")"), R"(["sim", "g3"])", R"(["sim", "c1"])")};
+      auto &sim = dynamic_cast<RooSimultaneous &>(*modelConfig(ambiguous, "an").GetPdf());
+      EXPECT_EQ(sim.getPdf("sim_c1"), ambiguous.pdf("g1"));
+      EXPECT_EQ(sim.getPdf("c1"), ambiguous.pdf("c1"));
+   }
+   // Two analyses of the likelihood: one model and one data set, and a document that is stable.
+   {
+      Imported two{replaced(json, R"("analyses": [)",
+                            R"("analyses": [{"name": "first", "likelihood": "lh", "parameters_of_interest": ["mu"], )"
+                            R"("domains": ["default_domain"]}, )")};
+      EXPECT_EQ(modelConfig(two, "an").GetPdf(), two.pdf("first_simPdf"));
+      EXPECT_EQ(modelConfig(two, "first").GetPdf(), two.pdf("first_simPdf"));
+      EXPECT_EQ(two.allData().size(), 1u);
+      const std::string written = toJSON(two);
+      auto writtenTree = RooFit::Detail::JSONTree::create(written);
+      EXPECT_EQ(writtenTree->rootnode()["analyses"].num_children(), 2u) << written;
+      EXPECT_EQ(writtenTree->rootnode()["data"].num_children(), 4u) << written; // the combined one and its three
+      EXPECT_EQ(reexport(written), written);
+   }
+   // The names of the new objects must be free.
+   expectImportThrowsWithError(replaced(replaced(json, R"("name": "d3")", R"("name": "an_data")"), R"(["dsim", "d3"])",
+                                        R"(["dsim", "an_data"])"),
+                               "RooFit needs the name 'an_data' for the model of the analysis 'an'");
 }
