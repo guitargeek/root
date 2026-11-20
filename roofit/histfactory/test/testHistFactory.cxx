@@ -25,6 +25,7 @@
 #include <TROOT.h>
 #include <TFile.h>
 #include <TH1D.h>
+#include <TH3D.h>
 #include <TMath.h>
 #include <TCanvas.h>
 #include <TSystem.h>
@@ -862,4 +863,69 @@ TEST(HistFactory, NormalizeByTheory)
    // The global observable of the luminosity constraint scales no sample
    nominalLumi->setVal(1.2 * nomLumi);
    EXPECT_NEAR(chanPdf->expectedEvents(obs), 1.5 * nomLumi * 30. + nomLumi * 300., 1e-9);
+}
+
+// The binned fit optimization also works for models with more than one
+// observable (issue #12729).
+TEST(HistFactory, BinnedFitOptimizationMultiDim)
+{
+   using namespace RooStats::HistFactory;
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   // Bins of volume 0.5 * 2 * 3, so a missing division by the bin volume
+   // would show up.
+   auto makeHist = [](const char *name, double offset) {
+      auto *hist = new TH3D(name, name, 2, 0, 1, 3, 0, 6, 2, 0, 6);
+      hist->SetDirectory(nullptr);
+      for (int iBin = 0; iBin < 12; ++iBin) {
+         hist->SetBinContent(hist->GetBin(iBin % 2 + 1, iBin / 2 % 3 + 1, iBin / 6 + 1), offset + iBin);
+      }
+      return hist;
+   };
+
+   // The difference of the Poisson terms when doubling the signal
+   double expected = 0.;
+   for (int iBin = 0; iBin < 12; ++iBin) {
+      const double n = 25. + iBin;
+      const double nu1 = 21. + 2. * iBin;
+      const double nu2 = nu1 + 1. + iBin;
+      expected += nu2 - nu1 - n * std::log(nu2 / nu1);
+   }
+
+   for (bool binnedFitOptimization : {true, false}) {
+      Measurement meas("meas", "meas");
+      meas.SetPOI("mu");
+
+      Channel chan("channel1");
+      chan.SetData(makeHist("data", 25.));
+      Sample signal("signal");
+      signal.SetHisto(makeHist("signal", 1.));
+      signal.AddNormFactor("mu", 1, 0, 10);
+      chan.AddSample(signal);
+      Sample background("background");
+      background.SetHisto(makeHist("background", 20.));
+      chan.AddSample(background);
+      meas.AddChannel(chan);
+
+      HistoToWorkspaceFactoryFast::Configuration cfg;
+      cfg.binnedFitOptimization = binnedFitOptimization;
+      cfg.createWorkspaceFile = false;
+      cfg.createPerRegionWorkspaces = false;
+      std::unique_ptr<RooWorkspace> ws{MakeModelAndMeasurementFast(meas, cfg)};
+      auto *mc = dynamic_cast<RooStats::ModelConfig *>(ws->obj("ModelConfig"));
+      ASSERT_NE(mc, nullptr);
+      RooAbsPdf *sumPdf = ws->pdf("channel1_model");
+      ASSERT_NE(sumPdf, nullptr);
+      EXPECT_EQ(sumPdf->getAttribute("BinnedLikelihood"), binnedFitOptimization);
+      RooRealVar *mu = ws->var("mu");
+      ASSERT_NE(mu, nullptr);
+
+      std::unique_ptr<RooAbsReal> nll{
+         mc->GetPdf()->createNLL(*ws->data("obsData"), RooFit::GlobalObservables(*mc->GetGlobalObservables()))};
+      mu->setVal(1.0);
+      const double nll1 = nll->getVal();
+      mu->setVal(2.0);
+      EXPECT_NEAR(nll->getVal() - nll1, expected, 1e-9 * std::abs(expected))
+         << "binnedFitOptimization = " << binnedFitOptimization;
+   }
 }
