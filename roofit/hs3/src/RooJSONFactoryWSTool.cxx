@@ -1277,11 +1277,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
             if (RooAbsPdf *component = sim->getPdf(selectionLabel(sim->indexCat(), columns, key))) {
                std::map<std::string, std::string> inner = labels;
                for (std::size_t k = 0; k < columns.size(); ++k) {
-                  if (!inner.emplace(columns[k]->GetName(), key[k]).second) {
-                     RooJSONFactoryWSTool::error("the combined distribution '" + std::string(sim->GetName()) +
-                                                 "' has the column '" + columns[k]->GetName() +
-                                                 "', which a combined distribution that contains it has as well");
-                  }
+                  inner.emplace(columns[k]->GetName(), key[k]);
                }
                collect(term, component, inner);
             }
@@ -2018,7 +2014,8 @@ columnCategories(RooWorkspace const &workspace, HS3::Combined<Ref_t> const &comb
 //
 // A component may itself be a combined data set (HS3 #161), which is then built first. Its columns become columns of
 // the outer data set, like the RooSimultaneous of a combined distribution with a combined component is flattened: the
-// rows of the other components have the label "" in them.
+// rows of the other components have the label "" in them. The validation has excluded data sets that contain
+// themselves.
 void assembleCombinedData(HS3Document const &doc, RooWorkspace const &workspace,
                           std::vector<std::unique_ptr<RooAbsData>> &datasets)
 {
@@ -2040,10 +2037,6 @@ void assembleCombinedData(HS3Document const &doc, RooWorkspace const &workspace,
          }
          return true;
       });
-      if (ready == pending.end()) {
-         RooJSONFactoryWSTool::error("the combined data set '" + pending.front()->name +
-                                     "' is a component of itself, directly or through other combined data sets");
-      }
       ordered.push_back(*ready);
       done.insert((*ready)->name);
       pending.erase(ready);

@@ -5821,6 +5821,21 @@ TEST(RooFitHS3, CombinedDistImportErrors)
    expectImportThrowsWithError(
       makeJSON(R"(["sample"])", good, R"({"name": "sample", "min": 0.0, "max": 1.0})"),
       "the column 'sample' of the combined_dist 'simPdf' is not declared by a categorical axis");
+   // A component that is a combined distribution itself has other columns, and doesn't contain the outer one.
+   auto nested = [&](std::string const &innerColumn, std::string const &innerDist) {
+      const std::string inner = R"({"name": "inner", "type": "combined_dist", "columns": [")" + innerColumn +
+                                R"("], "components": [{"key": ["a"], "dist": ")" + innerDist + R"("}]}, )";
+      return replaced(
+         makeJSON(R"(["sample"])", R"([{"key": ["a"], "dist": "inner"}, {"key": ["b"], "dist": "gb"}])",
+                  R"({"name": "sample", "categories": ["a", "b"]}, {"name": "other", "categories": ["a", "b"]})"),
+         R"({"name": "simPdf")", inner + R"({"name": "simPdf")");
+   };
+   EXPECT_NE(Imported{nested("other", "ga")}.pdf("simPdf"), nullptr);
+   expectImportThrowsWithError(nested("sample", "ga"), "the combined_dist 'inner' has the column 'sample', which the "
+                                                       "combined_dist 'simPdf' that contains it has as well");
+   expectImportThrowsWithError(nested("other", "simPdf"), "the combined distribution 'simPdf' is a component of "
+                                                          "itself, directly or through other combined distributions");
+   expectImportThrowsWithError(nested("other", "inner"), "the combined distribution 'inner' is a component of itself");
 }
 
 namespace {
@@ -6024,6 +6039,13 @@ TEST(RooFitHS3, CombinedDataImportErrors)
       makeJSON(
          R"("columns": ["sample"], "components": [{"key": ["a"], "dataset": "da"}, {"key": ["a"], "dataset": "db"}])"),
       "the key [\"a\"] is used by two components of the combined data set 'obs'");
+   // A combined data set doesn't contain itself, also not through another one.
+   expectImportThrowsWithError(
+      replaced(makeJSON(R"("columns": ["sample"], "components": [{"key": ["a"], "dataset": "obs2"}])"),
+               R"({"name": "obs",)",
+               R"({"name": "obs2", "type": "combined", "columns": ["sample"], "components": [{"key": ["a"], )"
+               R"("dataset": "obs"}]}, {"name": "obs",)"),
+      "the combined data set 'obs' is a component of itself, directly or through other combined data sets");
 }
 
 // A likelihood that pairs a combined_dist with a combined data set: HS3 treats a key without sub-data set as an
