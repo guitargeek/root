@@ -708,7 +708,8 @@ public:
    /// add an Asimov Dataset
    void AddAsimovDataset(RooStats::HistFactory::Asimov dataset) { fAsimovDatasets.push_back(dataset); }
 
-   /// set integrated luminosity used to normalise histograms (if NormalizeByTheory is true for this sample)
+   /// set integrated luminosity used to normalise histograms: as nominal value of the luminosity parameter for samples
+   /// that are normalized by theory, and as a constant for the others
    void SetLumi(double Lumi) { fLumi = Lumi; }
    /// set relative uncertainty on luminosity
    void SetLumiRelErr(double RelErr) { fLumiRelErr = RelErr; }
