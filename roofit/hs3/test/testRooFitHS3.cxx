@@ -2485,6 +2485,32 @@ TEST(RooFitHS3, HistFactoryNormFactorParameterAndLogNormal)
       "legacy constraint value 'LogNormal' for modifier 'sys' is a known constraint type");
 }
 
+// The value of a constant normfactor, like the nominal luminosity of HistFactory
+// samples that are not normalized by theory, is written as a domain axis with a
+// single value, like for any other named RooConstVar. Here, the value is the
+// inverse bin volume, but the constant is not the inverse bin width of
+// HistFactory before ROOT 6.26, because the sample divides by the bin width.
+TEST(RooFitHS3, HistFactoryConstantNormFactor)
+{
+   const std::string modifier = R"({"name": "c", "parameters": ["c"], "type": "normfactor"})";
+   // Bins of width 0.5
+   const std::string dist = channel("model_channel0", {sample("sig", R"({"contents": [10.0, 20.0]})", modifier)}, "",
+                                    R"({"name": "x", "min": 0.0, "max": 1.0, "nbins": 2})");
+   Imported ws1{document("0.3", {distributions({dist}), defaultDomain({R"({"name": "c", "value": 2.0})"})})};
+   ASSERT_NE(dynamic_cast<RooConstVar *>(ws1.obj("c")), nullptr);
+
+   Doc doc{ws1};
+   EXPECT_TRUE(doc.has("distributions/model_channel0/samples/sig/modifiers/c"));
+   EXPECT_THAT(doc.warnings(), Not(HasSubstr("inverse bin width")));
+   ASSERT_TRUE(doc.has("domains/default_domain/axes/c"));
+   EXPECT_EQ(doc.dump("domains/default_domain/axes/c"), R"({"name":"c","value":2.0})");
+
+   Imported ws2{doc};
+   auto *c = dynamic_cast<RooConstVar *>(ws2.obj("c"));
+   ASSERT_NE(c, nullptr);
+   EXPECT_EQ(c->getVal(), 2.0);
+}
+
 // A normsys or histosys modifier without "constraint" is unconstrained, and
 // it is exported without constraint.
 TEST(RooFitHS3, HistFactoryModifierWithoutConstraintIsUnconstrained)
