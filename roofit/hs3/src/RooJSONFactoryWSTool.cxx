@@ -2049,8 +2049,9 @@ void warnAboutUnusedArrayComponents(RooWorkspace const &ws)
       std::string unused;
       for (RooAbsArg const *component : array->pdfList()) {
          bool usedElsewhere = false;
+         // Another array distribution with an identical component is no user of it.
          for (RooAbsArg const *client : component->clients()) {
-            if (client != array) {
+            if (client != array && !client->getAttribute(arrayDistTag)) {
                usedElsewhere = true;
             }
          }
@@ -2750,14 +2751,10 @@ void RooJSONFactoryWSTool::exportObject(RooAbsArg const &func)
          if (writtenIn == name) {
             continue;
          }
-         // A component of another array distribution: HS3 composes array distributions by union, so a component
-         // written in several of them is one factor. It is written in this one as well.
+         // A component of another array distribution: identical components of several arrays are one object (see
+         // importArrayDist()), which is written in this one as well.
          if (writtenIn != pdf->GetName() && _export->arrayComponents.count(writtenIn)) {
-            auto &components = _export->arrayComponents[name];
-            if (components.empty()) {
-               _export->exportedObjectNames.insert(name);
-            }
-            components.push_back(pdf);
+            _export->arrayComponents[name].push_back(pdf);
             continue;
          }
          error("cannot write '" + name + "' as an array distribution: its component '" + pdf->GetName() +

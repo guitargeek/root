@@ -434,9 +434,9 @@ void importArrayDist(RooJSONFactoryWSTool *tool, const JSONNode &p)
       const std::string pdfName = x + "_constraint";
       const std::string form = RooFit::HS3::arrayComponentForm(componentType, component, defaults);
       if (ws.arg(pdfName)) {
-         // HS3 composes array distributions by union: an identical component of another array distribution of this
-         // document is the same factor, so the object is shared. A component over the same observable that is not
-         // identical is an error: the two would be different factors that share a variate.
+         // An identical component of another array distribution of this document is the same factor (HS3), so the
+         // object is shared. RooFit names a component after its observable and has one per observable: another one
+         // over the same observable is an error, also if the two arrays are in different likelihoods.
          std::string const *existing = RooFit::HS3::importedArrayComponentForm(*tool, pdfName);
          if (!existing) {
             error("cannot create the component for '" + x + "' as '" + pdfName +
@@ -444,7 +444,8 @@ void importArrayDist(RooJSONFactoryWSTool *tool, const JSONNode &p)
          }
          if (*existing != form) {
             error(context + " over '" + x +
-                  "' is not identical to the component over the same observable of another array distribution");
+                  "' is not identical to the component over the same observable of another array distribution, " +
+                  "and RooFit can only have one of them");
          }
          pdfs.add(*ws.pdf(pdfName));
          continue;

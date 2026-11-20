@@ -5841,6 +5841,20 @@ TEST(RooFitHS3, CombinedDistImportErrors)
    expectImportThrowsWithError(
       makeJSON(R"(["sample"])", good, R"({"name": "sample", "min": 0.0, "max": 1.0})"),
       "the column 'sample' of the combined_dist 'simPdf' is not declared by a categorical axis");
+   // An older document whose metadata give a variable as the index of a RooSimultaneous is read, but not written.
+   {
+      Imported odd{document(
+         "0.2", {defaultDomain({axes({"x", "x_b", "mu"}, 0, 10)}),
+                 distributions({R"({"name": "ga", "type": "gaussian_dist", "x": "x", "mean": "mu", "sigma": 1.0})",
+                                R"({"name": "gb", "type": "gaussian_dist", "x": "x_b", "mean": 6.0, "sigma": 1.0})"}),
+                 R"("misc": {"ROOT_internal": {"combined_distributions": {"sim": {"index_cat": "mu", )"
+                 R"("labels": ["a", "b"], "indices": [0, 1], "distributions": ["ga", "gb"]}}}})"})};
+      expectExportThrowsWithError(odd, "the index category 'mu' is a RooRealVar");
+   }
+   // A label of a key that is no string is not the empty label.
+   expectImportThrowsWithError(
+      makeJSON(R"(["sample"])", R"([{"key": [[]], "dist": "ga"}])", R"({"name": "sample", "categories": ["a", ""]})"),
+      "the labels of the keys of the combined_dist 'simPdf' must be strings");
    // A component that is a combined distribution itself has other columns, and doesn't contain the outer one.
    auto nested = [&](std::string const &innerColumn, std::string const &innerDist) {
       const std::string inner = R"({"name": "inner", "type": "combined_dist", "columns": [")" + innerColumn +

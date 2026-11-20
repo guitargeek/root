@@ -11,8 +11,9 @@
  * listed in LICENSE (http://roofit.sourceforge.net/license.txt)
  */
 
-// HS3 requires the terms of a likelihood, and the components of a combined distribution or data set, to have distinct
-// variates: a variate in two of them is one quantity modelled twice (e.g. a constraint that is a term of the likelihood
+// HS3 requires the components of a combined distribution or data set to have distinct variates, apart from identical
+// factors, which enter once (HS3 #161); RooFit needs the same of the terms of a likelihood, whose plain product HS3
+// takes. A variate in two of them is one quantity modelled twice (e.g. a constraint that is a term of the likelihood
 // and a factor of a channel), or two quantities with one name (e.g. the observable "mass" of two channels, which need
 // their own names, "mass_SR" and "mass_CR"). All cases are checked with the same function, sharedVariates(), on the
 // document, when it is exported and when it is imported. The generic distributions are read as far as the standard
