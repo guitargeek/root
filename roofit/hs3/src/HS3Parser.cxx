@@ -359,7 +359,7 @@ void describe(Reader &ar, BinnedAxis &axis)
    axis.binning = binning;
 }
 
-// A categorical axis (HS3 #108) has unique non-empty labels, and no range or binning.
+// A categorical axis (HS3 #108) has unique labels, and no range or binning.
 void describe(Reader &ar, CategoricalAxis &axis)
 {
    ar("name", axis.name);
@@ -375,8 +375,8 @@ void describe(Reader &ar, CategoricalAxis &axis)
       return;
    }
    for (JSONNode const &label : labels.children()) {
-      // An empty label is allowed: RooFit uses it for a column that does not apply to a component of a combined
-      // distribution.
+      // An empty label is a label like any other. RooFit uses it in the columns of a nested combined data set, for
+      // the entries of the other components.
       if (label.is_container() || label.is_null() || label.is_number()) {
          ar.cursor().error("the axis '" + axis.name + "': the entries of \"categories\" must be strings");
          return;
@@ -577,7 +577,11 @@ void readCombined(Reader &ar, std::string const &context, const char *refKey, Co
       CombinedComponent<Ref_t> &component = out.components.emplace_back();
       if (key.is_seq() && key.num_children() == out.columns.size()) {
          for (JSONNode const &label : key.children()) {
-            component.key.push_back(label.is_container() ? std::string{} : label.val());
+            if (label.is_container()) {
+               c.error("the labels of the keys of " + context + " must be strings");
+               return;
+            }
+            component.key.push_back(label.val());
          }
       } else {
          c.error("every component of " + context + " must have a \"key\" with " + std::to_string(out.columns.size()) +

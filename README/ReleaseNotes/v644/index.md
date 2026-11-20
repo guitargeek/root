@@ -116,6 +116,17 @@ The section names lost their `master:` and `worker:` prefixes, since every
 process is its own track in the trace, and the task sections include the job
 ID, as in `eval_task:<job>:<task>`.
 
+### HS3 JSON: one model and one data set for a likelihood with several terms
+
+An HS3 likelihood can list several distributions, each with its data set, and since HS3 0.3 a combined
+distribution can contain other combined distributions, which is how models that share constraint terms are combined.
+When `RooJSONFactoryWSTool` imports such a likelihood, the `ModelConfig` of its analysis now gets one
+`RooSimultaneous` named `<analysis>_simPdf` over the new category `<analysis>_categoryIndex`, with one state per
+channel. The data sets of the terms are merged into one `RooDataSet` named `<analysis>_data`, which replaces them:
+`RooWorkspace::data()` no longer finds them under the names that they have in the document, unless another
+likelihood uses them too. Documents written by RooFit name the pdf of the `ModelConfig` in their metadata and are
+read as before.
+
 ## Graphics and GUI
 
 ### REve
