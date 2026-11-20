@@ -8954,6 +8954,14 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
    ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;
    EXPECT_EQ(RooJSONFactoryWSTool{ws2}.exportJSONtoString(), exported);
 
+   // The combined distribution that the new model replaces is not written, unless it is taken somewhere else.
+   EXPECT_EQ(exported.find(R"("name":"sim")"), std::string::npos) << exported;
+   {
+      RooWorkspace other;
+      other.import(*ws.pdf("sim"), RooFit::Silence());
+      EXPECT_NE(toJSON(other).find(R"("name":"sim")"), std::string::npos);
+   }
+
    // A term with the name of a label: the states of the combined distribution get the name of their term.
    {
       Imported ambiguous{

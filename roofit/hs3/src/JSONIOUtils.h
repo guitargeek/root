@@ -44,16 +44,18 @@ inline constexpr const char *arrayDistTag = "hs3_array_dist";
 // and are always written.
 inline constexpr const char *helperObjectTag = "hs3_helper";
 
+// A combined distribution with this string attribute was replaced by the flat model of a likelihood that the
+// attribute names (see flatModelOfLikelihood()). It is a helper as long as that model is in the same workspace.
+inline constexpr const char *replacedByTag = "hs3_replaced_by";
+
 // True if `arg` is a RooConstVar whose name is a plain number (i.e. a literal constant).
 bool isLiteralConstVar(RooAbsArg const &arg);
 
-// Whether the export of the workspace `ws` does not write `arg`: a helper (see helperObjectTag) that nothing written
-// refers to, i.e. it has no clients in the workspace other than helpers that are skipped themselves and no ModelConfig
-// names it; a helper that stands for an HS3 object of its own (an array distribution) and that nothing in the
-// workspace uses is written as that object. The property is weakly transitive: any other object whose clients in the
-// workspace are all skipped, and that no ModelConfig names, is skipped as well, so that what only a skipped helper
-// uses is not written either. An array distribution that is skipped dissolves into its components, which are written
-// on their own: it doesn't count as a user of them. Such an object is treated as if it were not in the workspace.
+// Whether the export of the workspace `ws` does not write `arg`: a helper (see helperObjectTag and replacedByTag) that
+// nothing written refers to, i.e. it has no clients in the workspace other than helpers that are skipped themselves
+// and no ModelConfig names it; a helper that stands for an HS3 object of its own (an array distribution) and that
+// nothing in the workspace uses is written as that object. Such an object is treated as if it were not in the
+// workspace.
 bool isSkippedHelper(RooAbsArg const &arg, RooWorkspace const &ws);
 
 // The HS3 type, the observable and the other fields of `pdf` as a component of an array distribution (RooPoisson,

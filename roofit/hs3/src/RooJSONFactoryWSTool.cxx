@@ -679,7 +679,7 @@ void exportAttributes(const RooAbsArg *arg, std::map<std::string, HS3::Attribute
 
    for (const auto &it : arg->stringAttributes()) {
       // Skip some RooFit internals
-      if (it.first == "factory_tag" || it.first == "PROD_TERM_TYPE")
+      if (it.first == "factory_tag" || it.first == "PROD_TERM_TYPE" || it.first == replacedByTag)
          continue;
       initialize();
       out->dict[it.first] = it.second;
@@ -1291,8 +1291,8 @@ void requireNoSharedArrayComponents(RooSimultaneous const &simPdf)
 //
 // The data sets paired with the terms become one data set `<analysis>_data` with the index and their variables,
 // which replaces them unless another likelihood uses them. `observables` gets the index in place of the columns of
-// the combined distributions. The terms that the new RooSimultaneous replaces are marked as helpers, which the
-// export only writes if something else uses them.
+// the combined distributions. The combined distributions that the new RooSimultaneous replaces are marked as such
+// (see replacedByTag): the export only writes them if something else uses them.
 //
 // Returns nullptr if the likelihood has a single term that needs none of this.
 RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis const &analysis, RooWorkspace &workspace,
@@ -1307,6 +1307,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       RooAbsPdf *pdf;
    };
    std::vector<Channel> channels;
+   std::vector<RooSimultaneous *> flattened;
    std::set<std::string> flattenedColumns;
    bool nested = false;
    std::function<void(std::size_t, RooAbsPdf *, Labels const &)> collect = [&](std::size_t term, RooAbsPdf *pdf,
@@ -1317,6 +1318,7 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          return;
       }
       nested |= !labels.empty();
+      flattened.push_back(sim);
       std::vector<RooCategory const *> const columns = selectionColumns(sim->indexCat());
       for (RooCategory const *column : columns) {
          flattenedColumns.insert(column->GetName());
@@ -1538,11 +1540,9 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       }
    }
    observables.add(*index, /*silent=*/true);
-   // The terms that the RooSimultaneous replaces are written only if something else uses them.
-   for (HS3::LikelihoodTerm const *term : terms) {
-      if (auto *sim = dynamic_cast<RooSimultaneous *>(workspace.pdf(term->distribution.name))) {
-         sim->setAttribute(helperObjectTag);
-      }
+   // The combined distributions that the RooSimultaneous replaces are written only if something else uses them.
+   for (RooSimultaneous *sim : flattened) {
+      sim->setStringAttribute(replacedByTag, simPdfName.c_str());
    }
    auto *result = static_cast<RooSimultaneous *>(workspace.pdf(simPdfName));
    if (!hasData) {
@@ -2355,25 +2355,22 @@ void RooFit::HS3::buildCombinedDist(RooJSONFactoryWSTool &tool, std::string cons
 
 bool isSkippedHelper(RooAbsArg const &arg, RooWorkspace const &ws)
 {
-   const bool helper = arg.getAttribute(helperObjectTag);
-   // An object that nothing in the workspace uses: written, unless it is a helper. A helper that stands for an HS3
-   // object of its own, an array distribution, is written as that object.
+   const char *replacement = arg.getStringAttribute(replacedByTag);
+   if (!arg.getAttribute(helperObjectTag) && !(replacement && ws.pdf(replacement))) {
+      return false;
+   }
    bool hasClients = false;
    for (RooAbsArg const *client : arg.clients()) {
       if (!ws.components().containsInstance(*client)) {
          continue;
       }
-      const bool skipped = isSkippedHelper(*client, ws);
-      if (!skipped) {
+      if (!isSkippedHelper(*client, ws)) {
          return false;
       }
-      // An array distribution that is not written dissolves into its components, which are then written on their
-      // own: it is no user of them.
-      if (!(client->getAttribute(helperObjectTag) && client->getAttribute(arrayDistTag))) {
-         hasClients = true;
-      }
+      hasClients = true;
    }
-   if (!hasClients && (!helper || (arg.getAttribute(arrayDistTag) && RooJSONFactoryWSTool::config().exportArrayDist))) {
+   // The HS3 object that the helper stands for is written: an array distribution that nothing in the workspace uses.
+   if (!hasClients && arg.getAttribute(arrayDistTag) && RooJSONFactoryWSTool::config().exportArrayDist) {
       return false;
    }
    for (TObject const *obj : ws.allGenericObjects()) {
@@ -2386,8 +2383,6 @@ bool isSkippedHelper(RooAbsArg const &arg, RooWorkspace const &ws)
          return false;
       }
    }
-   // A helper that only skipped helpers use, or nothing; and, weakly transitive, any other object that only skipped
-   // helpers use.
    return true;
 }
 
