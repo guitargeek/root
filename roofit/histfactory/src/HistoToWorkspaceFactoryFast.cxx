@@ -1240,19 +1240,14 @@ RooArgList HistoToWorkspaceFactoryFast::createObservables(const TH1 *hist, RooWo
       } // End: !GetShapeSysList.empty()
 
 
-      // GHL: This was pretty confusing before,
-      //      hopefully using the measurement directly
-      //      will improve it
-      RooAbsArg *lumi = proto.arg("Lumi");
-      if( !sample.GetNormalizeByTheory() ) {
-        if (!lumi) {
-          lumi = &emplace<RooRealVar>(proto, "Lumi", measurement.GetLumi());
-        } else {
-          static_cast<RooAbsRealLValue*>(lumi)->setVal(measurement.GetLumi());
-        }
+      // Only samples that are normalized by theory scale with the luminosity
+      // parameter. The others are scaled by the nominal luminosity, which is
+      // constant.
+      if (sample.GetNormalizeByTheory()) {
+         normFactors->addTerm(&lumiVar);
+      } else {
+         normFactors->addTerm(&getOrCreate<RooConstVar>(proto, "nominalLumiConst", fNomLumi));
       }
-      assert(lumi);
-      normFactors->addTerm(lumi);
 
       // Append the name of the "node"
       // that is to be summed with the

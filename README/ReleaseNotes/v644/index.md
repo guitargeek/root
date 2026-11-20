@@ -91,6 +91,18 @@ Concretely, this means:
     the `cpu` backend overestimated the parameter uncertainties by a factor
     of sqrt(2).
 
+### HistFactory samples that are not normalized by theory
+
+HistFactory samples that are not normalized by theory
+(`Sample::SetNormalizeByTheory(false)`, or `NormalizeByTheory="False"` in the
+XML configuration), like data-driven backgrounds, are again scaled by the
+nominal luminosity as a constant, like before ROOT 6.26. Since ROOT 6.26, they
+were scaled by the `Lumi` parameter, so the luminosity uncertainty wrongly
+applied to them in fits where `Lumi` was not constant
+([#12729](https://github.com/root-project/root/issues/12729)). Workspaces that
+were created with ROOT 6.26 to 6.42 keep this scaling until they are created
+again.
+
 ## Graphics and GUI
 
 ## Geometry

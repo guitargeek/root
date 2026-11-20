@@ -795,3 +795,71 @@ TEST(HistFactory, GammaSystConstraint)
    ASSERT_TRUE(toys);
    EXPECT_NEAR(toys->mean(nom), tau * 1.05, 1.);
 }
+
+// Only samples that are normalized by theory scale with the luminosity
+// parameter. The others, like data-driven backgrounds, are scaled by the
+// nominal luminosity, which is constant (issue #12729).
+TEST(HistFactory, NormalizeByTheory)
+{
+   using namespace RooStats::HistFactory;
+   RooHelpers::LocalChangeMsgLevel changeMsgLvl(RooFit::WARNING);
+
+   const double nomLumi = 2.0;
+
+   auto makeHist = [](const char *name, double content1, double content2) {
+      auto *hist = new TH1D(name, name, 2, 0, 2);
+      hist->SetDirectory(nullptr);
+      hist->SetBinContent(1, content1);
+      hist->SetBinContent(2, content2);
+      return hist;
+   };
+
+   Measurement meas("meas", "meas");
+   meas.SetPOI("mu");
+   meas.SetLumi(nomLumi);
+   meas.SetLumiRelErr(0.1);
+
+   Channel chan("channel1");
+   chan.SetData(makeHist("data", 600., 700.));
+
+   Sample theory("theory");
+   theory.SetHisto(makeHist("theory", 10., 20.));
+   theory.AddNormFactor("mu", 1, 0, 10);
+   chan.AddSample(theory);
+
+   Sample dataDriven("dataDriven");
+   dataDriven.SetHisto(makeHist("dataDriven", 100., 200.));
+   dataDriven.SetNormalizeByTheory(false);
+   chan.AddSample(dataDriven);
+
+   meas.AddChannel(chan);
+
+   HistoToWorkspaceFactoryFast::Configuration cfg;
+   cfg.createWorkspaceFile = false;
+   cfg.createPerRegionWorkspaces = false;
+   std::unique_ptr<RooWorkspace> ws{MakeModelAndMeasurementFast(meas, cfg)};
+
+   auto *mc = dynamic_cast<RooStats::ModelConfig *>(ws->obj("ModelConfig"));
+   ASSERT_NE(mc, nullptr);
+   auto *simPdf = dynamic_cast<RooSimultaneous *>(mc->GetPdf());
+   ASSERT_NE(simPdf, nullptr);
+   RooAbsPdf *chanPdf = simPdf->getPdf("channel1");
+   ASSERT_NE(chanPdf, nullptr);
+   RooArgSet obs;
+   chanPdf->getObservables(mc->GetObservables(), obs);
+   RooRealVar *lumi = ws->var("Lumi");
+   RooRealVar *nominalLumi = ws->var("nominalLumi");
+   ASSERT_NE(lumi, nullptr);
+   ASSERT_NE(nominalLumi, nullptr);
+
+   // At the nominal luminosity, both samples are scaled by it
+   EXPECT_NEAR(chanPdf->expectedEvents(obs), nomLumi * (30. + 300.), 1e-9);
+
+   // Only the sample that is normalized by theory follows the luminosity parameter
+   lumi->setVal(1.5 * nomLumi);
+   EXPECT_NEAR(chanPdf->expectedEvents(obs), 1.5 * nomLumi * 30. + nomLumi * 300., 1e-9);
+
+   // The global observable of the luminosity constraint scales no sample
+   nominalLumi->setVal(1.2 * nomLumi);
+   EXPECT_NEAR(chanPdf->expectedEvents(obs), 1.5 * nomLumi * 30. + nomLumi * 300., 1e-9);
+}
