@@ -578,22 +578,24 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
    // combined distribution, recursively, and the components of an array distribution are parts of their own; any other
    // distribution is one part. Identical parts (the same distribution, or array components with the same canonical
    // form, see arrayComponentForm()) are one part, named after the first of them ("<array>[<x>]" for an array
-   // component); the variates of such parts are added to `identical`. `reached` gets every distribution on the way.
-   // A combined distribution that is paired with the combined data set `data` has a factor only for the components with
-   // a component of the data set that has entries (HS3); without paired data, every component counts.
+   // component). `identical` gets the variates of identical array components, which RooFit unites, so that their
+   // axes may be in several sub-data sets; any other distribution RooFit evaluates wherever it occurs.
+   // `reached` gets every distribution on the way. A combined distribution that is paired with the combined data set
+   // `data` has a factor only for the components with a component of the data set that has entries (HS3); without
+   // paired data, every component counts.
    std::function<void(std::string const &, Data const *, PartVariates &, std::map<std::string, std::string> &,
                       std::set<std::string> &, std::set<std::string> &)>
       addUnionParts = [&](std::string const &name, Data const *data, PartVariates &parts,
                           std::map<std::string, std::string> &nameOfForm, std::set<std::string> &identical,
                           std::set<std::string> &reached) {
          reached.insert(name);
-         auto addPart = [&](std::string const &part, std::set<std::string> const &variates) {
+         auto addPart = [&](std::string const &part, std::set<std::string> const &variates, bool arrayComponent) {
             auto found = std::find_if(parts.begin(), parts.end(), [&](auto const &p) { return p.first == part; });
-            if (found != parts.end()) {
+            if (found == parts.end()) {
+               parts.emplace_back(part, variates);
+            } else if (arrayComponent) {
                identical.insert(variates.begin(), variates.end());
-               return;
             }
-            parts.emplace_back(part, variates);
          };
          if (auto const *combined = distributions.find<CombinedDist>(name)) {
             auto const *combinedData = data ? std::get_if<CombinedData>(&data->body) : nullptr;
@@ -603,6 +605,7 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
                   auto const *dataComponent = combinedData->find(component.key);
                   componentData = dataComponent ? findByName(doc.data, dataComponent->ref.name) : nullptr;
                   if (!componentData || numDataEntries(doc, componentData->name) == 0) {
+                     reached.insert(component.ref.name); // left out, and no term of its own either
                      continue;
                   }
                }
@@ -616,7 +619,7 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
             std::set<std::string> variates;
             std::set<std::string> visited;
             distributions.addVariates(name, variates, visited);
-            addPart(name, variates);
+            addPart(name, variates, false);
             return;
          }
          std::string const componentType = array->has_child("component_type") ? (*array)["component_type"].val() : "";
@@ -631,37 +634,51 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
             if (found == nameOfForm.end()) {
                found = nameOfForm.emplace(form, name + "[" + (x.empty() ? "" : *x.begin()) + "]").first;
             }
-            addPart(found->second, x);
+            addPart(found->second, x, true);
          }
       };
-   // The variates of identical factors of a combined distribution, by name: they may occur in several sub-data sets of
-   // the paired combined data set.
-   std::map<std::string, std::set<std::string>> identicalOfCombined;
+   // The axes that several components of a combined data set may have: bookkeeping columns, and the variates of
+   // identical array components of the distribution that a likelihood pairs it with, also in the combined data sets
+   // that it contains.
+   std::map<std::string, std::set<std::string>> exempt = bookkeepingColumns(doc);
    auto unionOf = [&](std::string const &name, Data const *data, std::set<std::string> &reached) {
       PartVariates parts;
       std::map<std::string, std::string> nameOfForm;
       std::set<std::string> identical;
       addUnionParts(name, data, parts, nameOfForm, identical, reached);
-      if (distributions.find<CombinedDist>(name)) {
-         identicalOfCombined[name] = identical;
+      std::vector<Data const *> pending{data};
+      while (!identical.empty() && !pending.empty()) {
+         Data const *current = pending.back();
+         pending.pop_back();
+         if (auto const *combined = current ? std::get_if<CombinedData>(&current->body) : nullptr) {
+            exempt[current->name].insert(identical.begin(), identical.end());
+            for (auto const &component : combined->components) {
+               pending.push_back(findByName(doc.data, component.ref.name));
+            }
+         }
       }
       return parts;
    };
    std::set<std::string> inLikelihoods;
    for (Likelihood const &likelihood : doc.likelihoods) {
       // The likelihood is the plain product of its terms (HS3): union composition applies within a term, not across
-      // terms, so that a variate of two terms is shared, also by identical factors. Each part is named after its term.
+      // terms. RooFit has one data set and one value per variate: it cannot count a factor once per term, and the
+      // variates of different terms have to be distinct, also those of identical factors.
       PartVariates parts;
       std::set<std::string> reached;
-      std::vector<std::string> named;
+      std::map<std::string, std::string> termOfPart;
+      std::set<std::pair<std::string, std::string>> reported;
       auto addTerm = [&](std::string const &term, Data const *data) {
-         inLikelihoods.insert(term);
          std::set<std::string> reachedByTerm;
-         PartVariates termParts = unionOf(term, data, reachedByTerm);
-         // The same distribution as a part of another term is a factor of its own as well.
-         for (auto &part : termParts) {
-            bool again = std::any_of(parts.begin(), parts.end(), [&](auto const &p) { return p.first == part.first; });
-            parts.emplace_back(again ? part.first + "' (again in the term '" + term : part.first, part.second);
+         for (auto &part : unionOf(term, data, reachedByTerm)) {
+            auto const inserted = termOfPart.emplace(part.first, term);
+            if (inserted.second) {
+               parts.push_back(part);
+            } else if (reported.emplace(inserted.first->second, term).second) {
+               messages.push_back("the factor '" + part.first + "' is in the terms '" + inserted.first->second +
+                                  "' and '" + term + "' of the likelihood '" + likelihood.name +
+                                  "', which would count it twice");
+            }
          }
          reached.insert(reachedByTerm.begin(), reachedByTerm.end());
       };
@@ -675,12 +692,14 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
       // The constraint terms named by the HistFactory channels that no term reaches are terms of their own: RooFit adds
       // them itself for documents before HS3 0.3.
       for (std::string const &term : distributions.likelihoodTerms(likelihood)) {
-         if (!reached.count(term) && !inLikelihoods.count(term)) {
+         if (!reached.count(term)) {
             addTerm(term, nullptr);
          }
       }
       addShared(parts, "terms", "the likelihood '" + likelihood.name + "'", messages);
+      inLikelihoods.insert(reached.begin(), reached.end());
    }
+   // The combined distributions that no likelihood has, also not as a component of a term: without paired data.
    for (Distribution const &dist : doc.distributions) {
       if (std::holds_alternative<CombinedDist>(dist.body) && !inLikelihoods.count(dist.name)) {
          std::set<std::string> reached;
@@ -688,19 +707,7 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
                    messages);
       }
    }
-   // The axes of the components of every combined data set, also of those that a likelihood lists. The axes for the
-   // variates of identical factors of the combined distribution that a likelihood pairs it with may occur in several
-   // components.
-   std::map<std::string, std::set<std::string>> exempt = bookkeepingColumns(doc);
-   for (Likelihood const &likelihood : doc.likelihoods) {
-      for (LikelihoodTerm const &term : likelihood.terms) {
-         auto const *dataRef = std::get_if<DataRef>(&term.data);
-         auto identical = identicalOfCombined.find(term.distribution.name);
-         if (dataRef && identical != identicalOfCombined.end()) {
-            exempt[dataRef->name].insert(identical->second.begin(), identical->second.end());
-         }
-      }
-   }
+   // The axes of the components of every combined data set, also of those that a likelihood lists.
    for (Data const &data : doc.data) {
       auto const *combined = std::get_if<CombinedData>(&data.body);
       if (!combined) {

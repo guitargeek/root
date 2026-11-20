@@ -8307,6 +8307,33 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
                                   "RooFit can only count these once if each array is paired with one entry of "
                                   "weight one, which the data of 'Zb' is not");
    }
+   // An array without data is no factor (HS3): it is left out, so that its shared components are not counted for it.
+   {
+      Imported withoutZb{replaced(json, R"(, {"key": ["Zb"], "dataset": "Zb_data"})", "")};
+      Imported onlyZa{identicalComponentsJSON({{"Za", {1, 2, 3, 4}}}, -1, true)};
+      EXPECT_NEAR(identicalComponentsNLL(withoutZb), identicalComponentsNLL(onlyZa), 1e-10);
+      EXPECT_EQ(dynamic_cast<RooSimultaneous &>(*modelConfig(withoutZb, "analysis").GetPdf()).getPdf("Zb"), nullptr);
+   }
+   // RooFit takes a model that its metadata name as it is, and writes a RooSimultaneous as it is: in both cases, it
+   // would count the shared components once per array.
+   expectImportThrowsWithError(
+      replaced(json, R"("domains": ["parameters"]}])",
+               R"("domains": ["parameters"]}], "misc": {"ROOT_internal": {"ModelConfigs": {"analysis": )"
+               R"({"mcName": "analysis", "pdfName": "combined"}}}})"),
+      "the array distributions 'Za' and 'Zb' are channels of 'combined' and share the component 'gobs_3_constraint'");
+   {
+      RooWorkspace byHand;
+      byHand.factory("Gaussian::g1(x1[-5, 5], m1[0, -5, 5], 1.0)");
+      byHand.factory("Gaussian::g2(x2[-5, 5], m2[0, -5, 5], 1.0)");
+      byHand.factory("Gaussian::gs(xs[-5, 5], ms[0, -5, 5], 1.0)");
+      byHand.factory("PROD::A1(g1, gs)");
+      byHand.factory("PROD::A2(gs, g2)");
+      byHand.pdf("A1")->setAttribute("hs3_array_dist");
+      byHand.pdf("A2")->setAttribute("hs3_array_dist");
+      byHand.factory("SIMUL::sim(cat[a, b], a=A1, b=A2)");
+      expectExportThrowsWithError(byHand, "the array distributions 'A1' and 'A2' are channels of 'sim' and share the "
+                                          "component 'gs'");
+   }
    // Arrays that share nothing stay channels of their own: the document keeps its model and its data.
    Imported disjoint{replaced(identicalComponentsJSON({{"Za", {1, 2}}, {"Zb", {3, 4}}}, -1, true),
                               R"("entries": [[0.300000, 0.400000]])",
@@ -8728,6 +8755,54 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
    // components would not be identical either).
    expectImportThrowsWithError(mergeDocuments(jsonA, withConstraintData(*wsB2), false, true),
                                "the axis 'nominalLumi' of the data set");
+}
+
+// RooFit only unites identical components of array distributions. Any other distribution it evaluates wherever it
+// occurs: under two keys of a combined distribution, its variate is shared by two sub-data sets like that of any two
+// components, and as a factor of two terms of a likelihood it would be counted twice. The verdict on a likelihood
+// does not depend on the likelihoods before it.
+TEST(RooFitHS3, IdenticalFactorsThatAreNotUnited)
+{
+   const std::string json = R"({
+  "metadata": {"hs3_version": "0.3"},
+  "distributions": [
+    {"name": "g", "type": "gaussian_dist", "x": "x", "mean": "mu", "sigma": 1.0},
+    {"name": "h", "type": "gaussian_dist", "x": "y", "mean": "mu", "sigma": 1.0},
+    {"name": "sim", "type": "combined_dist", "columns": ["cat"],
+     "components": [{"key": ["a"], "dist": "g"}, {"key": ["c"], "dist": "h"}]}
+  ],
+  "data": [
+    {"name": "da", "type": "unbinned", "axes": [{"name": "x", "min": -5.0, "max": 5.0}], "entries": [[0.3]]},
+    {"name": "db", "type": "unbinned", "axes": [{"name": "x", "min": -5.0, "max": 5.0}], "entries": [[0.3]]},
+    {"name": "dc", "type": "unbinned", "axes": [{"name": "y", "min": -5.0, "max": 5.0}], "entries": [[0.1]]},
+    {"name": "dh", "type": "unbinned", "axes": [{"name": "y", "min": -5.0, "max": 5.0}], "entries": [[0.1]]},
+    {"name": "dsim", "type": "combined", "columns": ["cat"],
+     "components": [{"key": ["a"], "dataset": "da"}, {"key": ["c"], "dataset": "dc"}]}
+  ],
+  "domains": [{"name": "default_domain", "type": "product_domain", "axes": [
+    {"name": "x", "min": -5.0, "max": 5.0}, {"name": "y", "min": -5.0, "max": 5.0},
+    {"name": "mu", "min": -5.0, "max": 5.0}, {"name": "cat", "categories": ["a", "b", "c"]}]}],
+  "likelihoods": [{"name": "lh", "distributions": ["sim"], "data": ["dsim"]}],
+  "analyses": [{"name": "an", "likelihood": "lh", "parameters_of_interest": ["mu"], "domains": ["default_domain"]}]
+})";
+   EXPECT_EQ(modelConfig(*std::make_unique<Imported>(json), "an").GetPdf()->GetName(), std::string{"sim"});
+
+   expectImportThrowsWithError(
+      replaced(replaced(json, R"({"key": ["c"], "dist": "h"})",
+                        R"({"key": ["b"], "dist": "g"}, {"key": ["c"], "dist": "h"})"),
+               R"({"key": ["c"], "dataset": "dc"})",
+               R"({"key": ["b"], "dataset": "db"}, {"key": ["c"], "dataset": "dc"})"),
+      "the variate 'x' is shared by the components 'da' and 'db' of the combined data set 'dsim'");
+   expectImportThrowsWithError(replaced(json, R"("distributions": ["sim"], "data": ["dsim"])",
+                                        R"("distributions": ["sim", "h"], "data": ["dsim", "dh"])"),
+                               "the factor 'h' is in the terms 'sim' and 'h' of the likelihood 'lh', which would count "
+                               "it twice");
+
+   // A second likelihood with one of the distributions, before or after the first one.
+   const std::string other = R"({"name": "other", "distributions": ["h"], "data": ["dh"]})";
+   const std::string first = R"({"name": "lh", "distributions": ["sim"], "data": ["dsim"]})";
+   EXPECT_EQ(importError(replaced(json, first, first + ", " + other)), "");
+   EXPECT_EQ(importError(replaced(json, first, other + ", " + first)), "");
 }
 
 // A likelihood with a combined distribution and a distribution that is not combined, each with its data. RooFit has
