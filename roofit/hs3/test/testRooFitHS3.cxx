@@ -8281,6 +8281,14 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
    ASSERT_TRUE(RooJSONFactoryWSTool{ws3}.importJSONfromString(exported2)) << exported2;
    EXPECT_EQ(RooJSONFactoryWSTool{ws3}.exportJSONtoString(), exported2);
 
+   // The data are written for the new model, also if the replaced combined distribution sorts before it.
+   {
+      Imported renamed{replaced(replaced(json, R"("name": "combined")", R"("name": "aaa")"),
+                                R"("distributions": ["combined"])", R"("distributions": ["aaa"])")};
+      Imported again{toJSON(renamed)};
+      EXPECT_NEAR(identicalComponentsNLL(again), nllAll, 1e-10 * std::abs(nllAll));
+   }
+
    // The terms of a likelihood are a plain product: the arrays as auxiliary distributions share variates.
    expectImportThrowsWithError(identicalComponentsJSON({{"Za", {1, 2, 3, 4}}, {"Zb", {3, 4, 5, 6}}}),
                                "the variate 'gobs_3' is shared by the terms");

@@ -2564,12 +2564,13 @@ std::string selectionKeyName(std::vector<std::string> const &key)
    return out;
 }
 
-// The RooSimultaneous of the workspace (the first by name) whose columns are `columns`, or nullptr.
+// The RooSimultaneous of the workspace that is written (the first by name) whose columns are `columns`, or nullptr.
 RooSimultaneous const *findMatchingSimultaneous(RooWorkspace const &workspace, std::vector<std::string> const &columns)
 {
    std::vector<RooSimultaneous const *> candidates;
    for (RooAbsArg *arg : workspace.allPdfs()) {
-      if (auto *candidate = dynamic_cast<RooSimultaneous const *>(arg)) {
+      if (auto *candidate = dynamic_cast<RooSimultaneous const *>(arg);
+          candidate && !isSkippedHelper(*candidate, workspace)) {
          candidates.push_back(candidate);
       }
    }
