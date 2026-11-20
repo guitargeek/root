@@ -8291,6 +8291,21 @@ TEST(RooFitHS3, ArrayDistIdenticalComponents)
    // Identical components with different observed values.
    expectImportThrowsWithError(identicalComponentsJSON({{"Za", {1, 2, 3, 4}}, {"Zb", {3, 4, 5, 6}}}, 3, true, 0.7),
                                "the observed value of 'gobs_3' differs");
+   // RooFit can only count the shared components once if each array has one entry of weight one.
+   const std::string entryOfZb = R"("entries": [[0.300000, 0.400000, 0.500000, 0.600000]])";
+   for (std::string const &other : {std::string{R"("entries": [[0.3, 0.4, 0.5, 0.6], [0.3, 0.4, 0.5, 0.6]])"},
+                                    entryOfZb + R"(, "weights": [2.0])"}) {
+      expectImportThrowsWithError(replaced(json, entryOfZb, other),
+                                  "RooFit can only count these once if each array is paired with one entry of "
+                                  "weight one, which the data of 'Zb' is not");
+   }
+   // Arrays that share nothing stay channels of their own: the document keeps its model and its data.
+   Imported disjoint{replaced(identicalComponentsJSON({{"Za", {1, 2}}, {"Zb", {3, 4}}}, -1, true),
+                              R"("entries": [[0.300000, 0.400000]])",
+                              R"("entries": [[0.300000, 0.400000]], "weights": [2.0])")};
+   EXPECT_STREQ(modelConfig(disjoint, "analysis").GetPdf()->GetName(), "combined");
+   ASSERT_NE(disjoint.data("combData"), nullptr);
+   EXPECT_DOUBLE_EQ(disjoint.data("combData")->sumEntries(), 4.0);
 }
 
 namespace {
@@ -8582,8 +8597,8 @@ TEST(RooFitHS3, HistFactoryGammaAndLogNormSyst)
 // a plain product (PR #161), so the two models are joined in a combined distribution "joint", whose components
 // are their combined distributions, with the constraint terms as components paired with their data (as RooFit writes
 // them with exportConstraintData). RooFit flattens it into one RooSimultaneous over a RooSuperCategory, with the label
-// "" in a column that doesn't apply to a channel, and merges the arrays of each type into one, in which the identical
-// components are one object. The likelihood is that of a single HistFactory model with the channels of both
+// "" in a column that doesn't apply to a channel, and unites the arrays that share components into one, in which the
+// identical components are one object. The likelihood is that of a single HistFactory model with the channels of both
 // documents. Written back, the likelihood has one combined distribution and one data set. The two models as two terms
 // of the likelihood share variates, which is rejected, as is a combination in which the documents disagree on the
 // uncertainty of the luminosity.
@@ -8651,7 +8666,9 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
             arrays[array->pdfList()[0].ClassName()] += array->pdfList().size();
          }
       }
-      EXPECT_EQ(channels, 4u); // chA, chB and one array per type
+      // chA, chB, the Gaussian constraints of both documents, which share components, and the Poisson constraints of
+      // each document, which don't.
+      EXPECT_EQ(channels, 5u);
       // Lumi, onlyA, onlyB and shared; the statistical uncertainties of both channels.
       EXPECT_EQ(arrays, (std::map<std::string, std::size_t>{{"RooGaussian", 4}, {"RooPoisson", 4}}));
       ASSERT_NE(ws.data("combination_data"), nullptr);
@@ -8669,12 +8686,12 @@ TEST(RooFitHS3, MergedHistFactoryDocumentsWithArrayConstraints)
          << exported;
       EXPECT_EQ(childrenJSON(likelihoods.child(0)["data"]), std::vector<std::string>{"\"combination_data\""})
          << exported;
-      // What only the replaced combined distributions use is not written: neither they nor the arrays that were merged.
+      // What only the replaced combined distributions use is not written: neither they nor the arrays that were united.
       std::map<std::string, int> types;
       for (auto const &dist : tree->rootnode()["distributions"].children()) {
          ++types[dist["type"].val()];
       }
-      EXPECT_EQ(types, (std::map<std::string, int>{{"combined_dist", 1}, {"array_dist", 2}, {"histfactory_dist", 2}}))
+      EXPECT_EQ(types, (std::map<std::string, int>{{"combined_dist", 1}, {"array_dist", 3}, {"histfactory_dist", 2}}))
          << exported;
       RooWorkspace ws2;
       ASSERT_TRUE(RooJSONFactoryWSTool{ws2}.importJSONfromString(exported)) << exported;

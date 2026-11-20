@@ -1237,10 +1237,10 @@ void attachConstraintsToChannels(RooAbsPdf &pdf, RooArgSet &constraints)
 //
 // Within a combined distribution, identical factors enter once (union composition). RooFit finds a constraint term
 // that several channels contain once, but array distributions that are channels of their own would each be evaluated
-// on their data: the array channels of one component type are merged into one array distribution with the union of
-// their components, and their data into one entry, if each has a data set of one entry (or no data at all, in a pure
-// model). The terms of a likelihood are a plain product (HS3): the variates of different terms are distinct, which
-// the import has checked, so that the flattening adds no union across terms.
+// on their data: the array channels that share components are united into one array distribution with the union of
+// their components, and their data into one entry. With data, only the arrays that have entries are factors (HS3),
+// and each must have one entry of weight one. The terms of a likelihood are a plain product (HS3): the variates of
+// different terms are distinct, which the import has checked, so that the flattening adds no union across terms.
 //
 // The data sets paired with the terms become one data set `<analysis>_data` with these columns, which replaces them
 // unless another likelihood or analysis uses them. The columns are added to `observables`. The terms that the new
@@ -1289,27 +1289,6 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       collect(i, pdf, {});
    }
 
-   // The array channels that are merged, by component type.
-   auto componentType = [](RooAbsPdf const *pdf) -> std::string {
-      auto const *array = dynamic_cast<RooProdPdf const *>(pdf);
-      if (!array || !pdf->getAttribute(arrayDistTag) || array->pdfList().empty()) {
-         return "";
-      }
-      std::string const type = array->pdfList()[0].ClassName();
-      for (RooAbsArg const *component : array->pdfList()) {
-         if (type != component->ClassName()) {
-            return "";
-         }
-      }
-      return type;
-   };
-   std::map<std::string, std::vector<std::size_t>> arraysByType;
-   for (std::size_t c = 0; c < channels.size(); ++c) {
-      if (std::string const type = componentType(channels[c].pdf); !type.empty()) {
-         arraysByType[type].push_back(c);
-      }
-   }
-
    // The data: every term must be paired with a data set that has the columns of its channels.
    std::vector<std::unique_ptr<RooAbsData> *> termData;
    for (std::size_t i = 0; i < terms.size(); ++i) {
@@ -1350,36 +1329,77 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
       }
       return channels.size();
    };
-   std::vector<int> entries(channels.size(), 0);
-   for (std::size_t i = 0; i < termData.size(); ++i) {
-      RooAbsData &data = **termData[i];
-      for (int entry = 0; entry < data.numEntries(); ++entry) {
-         std::size_t const c = channelOf(i, *data.get(entry));
-         if (c < channels.size()) {
-            ++entries[c];
+   // The array channels that share components (see importArrayDist()): RooFit would evaluate such a component once
+   // per channel. The groups of at least two of `arrays` that are connected by shared components:
+   auto sharingGroups = [&](std::vector<std::size_t> const &arrays) {
+      std::vector<std::vector<std::size_t>> groups;
+      std::vector<std::set<RooAbsArg const *>> componentsOfGroup;
+      for (std::size_t c : arrays) {
+         std::vector<std::size_t> members{c};
+         std::set<RooAbsArg const *> components;
+         for (RooAbsArg const *component : static_cast<RooProdPdf *>(channels[c].pdf)->pdfList()) {
+            components.insert(component);
          }
+         for (std::size_t g = 0; g < groups.size();) {
+            if (std::none_of(components.begin(), components.end(),
+                             [&](RooAbsArg const *component) { return componentsOfGroup[g].count(component) > 0; })) {
+               ++g;
+               continue;
+            }
+            members.insert(members.end(), groups[g].begin(), groups[g].end());
+            components.insert(componentsOfGroup[g].begin(), componentsOfGroup[g].end());
+            groups.erase(groups.begin() + g);
+            componentsOfGroup.erase(componentsOfGroup.begin() + g);
+         }
+         std::sort(members.begin(), members.end());
+         groups.push_back(members);
+         componentsOfGroup.push_back(components);
+      }
+      groups.erase(std::remove_if(groups.begin(), groups.end(), [](auto const &group) { return group.size() < 2; }),
+                   groups.end());
+      return groups;
+   };
+   std::vector<std::size_t> arrays;
+   for (std::size_t c = 0; c < channels.size(); ++c) {
+      if (channels[c].pdf->getAttribute(arrayDistTag) && dynamic_cast<RooProdPdf *>(channels[c].pdf)) {
+         arrays.push_back(c);
       }
    }
-   // The channel that each array channel is merged into, if any.
+   // The channel that each array channel is united with, if any.
    std::map<std::size_t, std::size_t> mergedInto;
    std::map<std::size_t, RooArgList> mergedComponents;
-   for (auto const &[type, members] : arraysByType) {
-      std::vector<std::size_t> candidates;
-      for (std::size_t c : members) {
-         if (termData.empty() || entries[c] == 1) {
-            candidates.push_back(c);
+   if (!sharingGroups(arrays).empty()) {
+      std::vector<int> entries(channels.size(), 0);
+      std::vector<bool> unitWeights(channels.size(), true);
+      for (std::size_t i = 0; i < termData.size(); ++i) {
+         RooAbsData &data = **termData[i];
+         for (int entry = 0; entry < data.numEntries(); ++entry) {
+            std::size_t const c = channelOf(i, *data.get(entry));
+            if (c < channels.size()) {
+               ++entries[c];
+               unitWeights[c] = unitWeights[c] && data.weight() == 1.0;
+            }
          }
       }
-      if (candidates.size() < 2) {
-         continue;
+      if (!termData.empty()) {
+         arrays.erase(std::remove_if(arrays.begin(), arrays.end(), [&](std::size_t c) { return entries[c] == 0; }),
+                      arrays.end());
       }
-      RooArgList &components = mergedComponents[candidates.front()];
-      for (std::size_t c : candidates) {
-         mergedInto[c] = candidates.front();
-         // Identical components are one object (see importArrayDist()), which the merged array has once.
-         for (RooAbsArg *component : static_cast<RooProdPdf *>(channels[c].pdf)->pdfList()) {
-            if (!components.containsInstance(*component)) {
-               components.add(*component);
+      for (std::vector<std::size_t> const &group : sharingGroups(arrays)) {
+         RooArgList &components = mergedComponents[group.front()];
+         for (std::size_t c : group) {
+            if (!termData.empty() && (entries[c] != 1 || !unitWeights[c])) {
+               RooJSONFactoryWSTool::error(
+                  "the array distributions '" + std::string(channels[group[0]].pdf->GetName()) + "' and '" +
+                  channels[group[1]].pdf->GetName() + "' share components in the likelihood of the analysis '" +
+                  analysisName + "'. RooFit can only count these once if each array is paired with one entry of " +
+                  "weight one, which the data of '" + channels[c].pdf->GetName() + "' is not");
+            }
+            mergedInto[c] = group.front();
+            for (RooAbsArg *component : static_cast<RooProdPdf *>(channels[c].pdf)->pdfList()) {
+               if (!components.containsInstance(*component)) {
+                  components.add(*component);
+               }
             }
          }
       }
@@ -1532,10 +1552,10 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
             }
             // Identical factors have the same observed values in all data sets (HS3).
             for (RooAbsArg const *value : values) {
+               RooAbsArg const *known = combined->find(value->GetName());
                auto const *real = dynamic_cast<RooAbsReal const *>(value);
-               auto const *known = dynamic_cast<RooAbsReal const *>(combined->find(value->GetName()));
-               if (real && known && !dynamic_cast<RooAbsCategory const *>(value) &&
-                   std::abs(real->getVal() - known->getVal()) > 1e-12 * std::max(1.0, std::abs(known->getVal()))) {
+               auto const *knownReal = dynamic_cast<RooAbsReal const *>(known);
+               if (real && knownReal && real->getVal() != knownReal->getVal()) {
                   RooJSONFactoryWSTool::error("the observed value of '" + std::string(value->GetName()) +
                                               "' differs between the data sets of the array distributions that " +
                                               "share it in the likelihood of the analysis '" + analysisName + "'");
