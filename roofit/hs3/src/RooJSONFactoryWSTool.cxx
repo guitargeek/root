@@ -1627,11 +1627,13 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          continue;
       }
       RooAbsData &data = **termData[i];
+      int unmatched = 0;
       for (int entry = 0; entry < data.numEntries(); ++entry) {
          RooArgSet const &values = *data.get(entry);
          std::size_t const c = channelOf(i, values);
          if (c == channels.size()) {
-            continue; // no component for this entry, see checkCombinedPairing()
+            ++unmatched; // no component for this entry
+            continue;
          }
          if (auto found = mergedInto.find(c); found != mergedInto.end()) {
             std::unique_ptr<RooArgSet> &combined = unitedEntries[found->second];
@@ -1660,6 +1662,12 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          row.assign(values);
          indexOfRow.setLabel(stateOf[c].c_str());
          mergedData.add(row, data);
+      }
+      // For a combined data set, checkCombinedPairing() has named the sub-data sets without component.
+      if (unmatched > 0 && !HS3::find<HS3::CombinedData>(doc.data, data.GetName())) {
+         RooJSONFactoryWSTool::warning("RooFitHS3: '" + terms[i]->distribution.name +
+                                       "' has no component for the labels of " + std::to_string(unmatched) +
+                                       " of the entries of the data set '" + data.GetName() + "', which are ignored.");
       }
    }
    for (auto const &[c, values] : unitedEntries) {
@@ -1899,7 +1907,8 @@ void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWo
       observablesWithoutData(doc, analysis, likelihood, mcInfo, workspace, observables);
    }
 
-   // A combined distribution paired with a combined data set must have a sub-data set for every component.
+   // A combined distribution paired with a combined data set must have a sub-data set for every component. Another
+   // data set must have its columns as axes: RooFit would give every entry the current state of the index.
    for (auto const &term : likelihood.terms) {
       auto const *dataRef = std::get_if<HS3::DataRef>(&term.data);
       auto *simPdf = dynamic_cast<RooSimultaneous const *>(workspace.pdf(term.distribution.name));
@@ -1908,6 +1917,19 @@ void importAnalysis(HS3Document const &doc, HS3::Analysis const &analysis, RooWo
       }
       if (auto const *combined = HS3::find<HS3::CombinedData>(doc.data, dataRef->name)) {
          checkCombinedPairing(doc, *simPdf, dataRef->name, *combined);
+         continue;
+      }
+      auto const *data = findDataset(datasets, dataRef->name);
+      RooAbsArg const &index = simPdf->indexCat();
+      if (!data || !dynamic_cast<RooAbsCategory const *>(&index)) {
+         continue; // no data set by now, or an index that is no category (see requireNoSharedArrayComponents())
+      }
+      for (RooCategory const *column : selectionColumns(simPdf->indexCat())) {
+         if (!(*data)->get()->find(column->GetName())) {
+            RooJSONFactoryWSTool::error("the likelihood '" + likelihood.name + "' pairs the combined distribution '" +
+                                        term.distribution.name + "' with the data set '" + dataRef->name +
+                                        "', which is no combined data set and has no axis '" + column->GetName() + "'");
+         }
       }
    }
 

@@ -9099,6 +9099,29 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
       EXPECT_EQ(writtenTree->rootnode()["data"].num_children(), 4u) << written; // the combined one and its three
       EXPECT_EQ(reexport(written), written);
    }
+   // A combined distribution needs the labels of the entries: a data set without its column is an error. With the
+   // column as an axis, the entries without a component are ignored.
+   {
+      auto paired = [&](std::string const &axis, std::string const &entries) {
+         return replaced(replaced(json, R"({"name": "dsim")",
+                                  R"({"name": "dp", "type": "unbinned", "axes": [)" + axis +
+                                     R"({"name": "x1", "min": -10.0, "max": 10.0}], "entries": )" + entries +
+                                     R"(}, {"name": "dsim")"),
+                         R"(["dsim", "d3"])", R"(["dp", "d3"])");
+      };
+      expectImportThrowsWithError(paired("", "[[0.5]]"),
+                                  "the likelihood 'lh' pairs the combined distribution 'sim' with the data set 'dp', "
+                                  "which is no combined data set and has no axis 'cat'");
+      Imported labelled{
+         replaced(paired(R"({"name": "cat", "categories": ["c1", "c2", "c3"]}, )", R"([["c1", 0.5], ["c3", 1.5]])"),
+                  R"("categories": ["c1", "c2"]}]}])", R"("categories": ["c1", "c2", "c3"]}]}])")};
+      EXPECT_NE(
+         labelled.warnings.find("'sim' has no component for the labels of 1 of the entries of the data set 'dp'"),
+         std::string::npos)
+         << labelled.warnings;
+      ASSERT_NE(labelled.data("an_data"), nullptr);
+      EXPECT_EQ(labelled.data("an_data")->numEntries(), 4);
+   }
    // The names of the new objects must be free.
    expectImportThrowsWithError(replaced(replaced(json, R"("name": "d3")", R"("name": "an_data")"), R"(["dsim", "d3"])",
                                         R"(["dsim", "an_data"])"),
