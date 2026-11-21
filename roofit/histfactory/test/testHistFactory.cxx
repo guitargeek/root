@@ -530,8 +530,9 @@ TEST_P(HFFixtureFit, Fit)
    }
 
    using namespace RooFit;
-   std::unique_ptr<RooAbsReal> nll{
-      simPdf->createNLL(*data, evalBackend, GlobalObservables(*mc->GetGlobalObservables()))};
+   // The constraint terms are no part of the pdf: the ModelConfig passes them
+   // to the likelihood together with the global observables.
+   std::unique_ptr<RooAbsReal> nll{mc->createNLL(*data, evalBackend)};
    RooMinimizer::Config cfg;
    if (evalBackend == RooFit::EvalBackend::Codegen()) {
       // Make sure we use both analytical gradient and Hessian
