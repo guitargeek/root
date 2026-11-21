@@ -583,10 +583,10 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
    // axes may be in several sub-data sets; any other distribution RooFit evaluates wherever it occurs.
    // `reached` gets every distribution on the way. A combined distribution that is paired with the combined data set
    // `data` has a factor only for the components with a component of the data set that has entries (HS3); without
-   // paired data, every component counts.
-   std::function<void(std::string const &, Data const *, PartVariates &, std::map<std::string, std::string> &,
-                      std::set<std::string> &, std::set<std::string> &)>
-      addUnionParts = [&](std::string const &name, Data const *data, PartVariates &parts,
+   // paired data, every component counts. `unpaired` gets the parts of the components that are left out.
+   std::function<void(std::string const &, Data const *, PartVariates &, PartVariates &,
+                      std::map<std::string, std::string> &, std::set<std::string> &, std::set<std::string> &)>
+      addUnionParts = [&](std::string const &name, Data const *data, PartVariates &parts, PartVariates &unpaired,
                           std::map<std::string, std::string> &nameOfForm, std::set<std::string> &identical,
                           std::set<std::string> &reached) {
          reached.insert(name);
@@ -607,10 +607,12 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
                   componentData = dataComponent ? findByName(doc.data, dataComponent->ref.name) : nullptr;
                   if (!componentData || numDataEntries(doc, componentData->name) == 0) {
                      reached.insert(component.ref.name); // left out, and no term of its own either
+                     std::set<std::string> ignored;
+                     addUnionParts(component.ref.name, nullptr, unpaired, unpaired, nameOfForm, ignored, ignored);
                      continue;
                   }
                }
-               addUnionParts(component.ref.name, componentData, parts, nameOfForm, identical, reached);
+               addUnionParts(component.ref.name, componentData, parts, unpaired, nameOfForm, identical, reached);
             }
             return;
          }
@@ -644,9 +646,30 @@ std::vector<std::string> sharedVariates(HS3Document const &doc)
    std::map<std::string, std::set<std::string>> exempt = bookkeepingColumns(doc);
    auto unionOf = [&](std::string const &name, Data const *data, std::set<std::string> &reached) {
       PartVariates parts;
+      PartVariates unpaired;
       std::map<std::string, std::string> nameOfForm;
       std::set<std::string> identical;
-      addUnionParts(name, data, parts, nameOfForm, identical, reached);
+      addUnionParts(name, data, parts, unpaired, nameOfForm, identical, reached);
+      // The components of a combined distribution have distinct variates whether they have data or not (HS3): the
+      // variates that the parts without data share with other parts.
+      if (!unpaired.empty()) {
+         std::set<std::string> ofUnpaired;
+         for (auto const &part : unpaired) {
+            ofUnpaired.insert(part.second.begin(), part.second.end());
+         }
+         PartVariates all;
+         for (auto const &[part, variates] : parts) {
+            all.emplace_back(part, std::set<std::string>{});
+            std::set_intersection(variates.begin(), variates.end(), ofUnpaired.begin(), ofUnpaired.end(),
+                                  std::inserter(all.back().second, all.back().second.end()));
+         }
+         all.insert(all.end(), unpaired.begin(), unpaired.end());
+         std::vector<std::string> found;
+         addShared(all, "components", "the combined_dist '" + name + "'", found);
+         for (std::string const &message : found) {
+            addUnique(messages, message);
+         }
+      }
       std::vector<Data const *> pending{data};
       while (!identical.empty() && !pending.empty()) {
          Data const *current = pending.back();

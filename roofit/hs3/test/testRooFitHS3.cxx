@@ -8975,6 +8975,18 @@ TEST(RooFitHS3, IdenticalFactorsThatAreNotUnited)
    const std::string first = R"({"name": "lh", "distributions": ["sim"], "data": ["dsim"]})";
    EXPECT_EQ(importError(replaced(json, first, first + ", " + other)), "");
    EXPECT_EQ(importError(replaced(json, first, other + ", " + first)), "");
+
+   // A component without sub-data set is no factor, but the components have distinct variates all the same: under the
+   // key "b", "g" again is fine and another distribution of x is not.
+   auto withB = [&](std::string const &dist) {
+      return replaced(json, R"({"key": ["c"], "dist": "h"})",
+                      R"({"key": ["b"], "dist": ")" + dist + R"("}, {"key": ["c"], "dist": "h"})");
+   };
+   EXPECT_EQ(importError(withB("g")), "");
+   expectImportThrowsWithError(
+      replaced(withB("g2"), R"({"name": "h",)",
+               R"({"name": "g2", "type": "gaussian_dist", "x": "x", "mean": "mu", "sigma": 2.0}, {"name": "h",)"),
+      "the variate 'x' is shared by the components 'g' and 'g2' of the combined_dist 'sim'");
 }
 
 // A likelihood with a combined distribution and a distribution that is not combined, each with its data. RooFit has
