@@ -1315,9 +1315,10 @@ void requireNoSharedArrayComponents(RooSimultaneous const &simPdf)
    }
 }
 
-// RooFit has one pdf per ModelConfig: the terms of a likelihood become one RooSimultaneous `<analysis>_simPdf`. Its
-// channels are the components of the terms that are combined distributions, flattened also where a component is a
-// combined distribution itself (HS3 #161), and the other terms.
+// RooFit has one pdf per ModelConfig: the terms of a likelihood become one RooSimultaneous `<analysis>_simPdf`, named
+// after the first analysis of the likelihood (see importAnalysis()). Its channels are the components of the terms
+// that are combined distributions, flattened also where a component is a combined distribution itself (HS3 #161), and
+// the other terms.
 //
 // Its index is one category with a state per channel, as RooStats expects: the new category
 // `<analysis>_categoryIndex` (HS3 allows relabelling), which no other model has, so that the export finds the model

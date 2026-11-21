@@ -98,8 +98,9 @@ When `RooJSONFactoryWSTool` imports such a likelihood, the `ModelConfig` of its 
 `RooSimultaneous` named `<analysis>_simPdf` over the new category `<analysis>_categoryIndex`, with one state per
 channel. The data sets of the terms are merged into one `RooDataSet` named `<analysis>_data`, which replaces them:
 `RooWorkspace::data()` no longer finds them under the names that they have in the document, unless another
-likelihood uses them too. Documents written by RooFit name the pdf of the `ModelConfig` in their metadata and are
-read as before.
+likelihood uses them too. If several analyses use the same likelihood, their `ModelConfig`s share these objects,
+which are named after the first of the analyses in the document. Documents written by RooFit name the pdf of the
+`ModelConfig` in their metadata and are read as before.
 
 ## Graphics and GUI
 
