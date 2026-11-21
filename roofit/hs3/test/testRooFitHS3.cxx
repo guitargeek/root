@@ -9134,8 +9134,27 @@ TEST(RooFitHS3, LikelihoodOfCombinedAndPlainTerms)
       ASSERT_NE(labelled.data("an_data"), nullptr);
       EXPECT_EQ(labelled.data("an_data")->numEntries(), 4);
    }
-   // The names of the new objects must be free.
-   expectImportThrowsWithError(replaced(replaced(json, R"("name": "d3")", R"("name": "an_data")"), R"(["dsim", "d3"])",
-                                        R"(["dsim", "an_data"])"),
-                               "RooFit needs the name 'an_data' for the model of the analysis 'an'");
+   // The merged data set takes the name of a data set that it replaces, and gets a number if the name stays taken.
+   {
+      Imported renamed{replaced(replaced(json, R"("name": "d3")", R"("name": "an_data")"), R"(["dsim", "d3"])",
+                                R"(["dsim", "an_data"])")};
+      ASSERT_NE(renamed.data("an_data"), nullptr);
+      EXPECT_EQ(renamed.data("an_data")->numEntries(), 6);
+      Imported kept{replaced(json, R"({"name": "dsim")",
+                             R"({"name": "an_data", "type": "unbinned", "axes": [{"name": "x3", "min": -10.0, )"
+                             R"("max": 10.0}], "entries": [[0.0]]}, {"name": "dsim")")};
+      ASSERT_NE(kept.data("an_data"), nullptr);
+      EXPECT_EQ(kept.data("an_data")->numEntries(), 1);
+      ASSERT_NE(kept.data("an_data_2"), nullptr);
+      EXPECT_EQ(kept.data("an_data_2")->numEntries(), 6);
+      const std::string written = toJSON(kept);
+      EXPECT_EQ(reexport(written), written);
+   }
+   // The names of the new index and pdf must be free.
+   expectImportThrowsWithError(
+      replaced(json, R"({"name": "cat", )", R"({"name": "an_categoryIndex", "categories": ["u"]}, {"name": "cat", )"),
+      "RooFit needs the name 'an_categoryIndex' for the model of the analysis 'an'");
+   expectImportThrowsWithError(replaced(replaced(json, R"("name": "g3")", R"("name": "an_simPdf")"), R"(["sim", "g3"])",
+                                        R"(["sim", "an_simPdf"])"),
+                               "RooFit needs the name 'an_simPdf' for the model of the analysis 'an'");
 }

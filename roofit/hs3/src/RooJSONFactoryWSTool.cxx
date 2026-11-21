@@ -1334,9 +1334,10 @@ void requireNoSharedArrayComponents(RooSimultaneous const &simPdf)
 // union across terms.
 //
 // The data sets paired with the terms become one data set `<analysis>_data` with the index and their variables,
-// which replaces them unless another likelihood uses them. `observables` gets the index in place of the columns of
-// the combined distributions. The combined distributions that the new RooSimultaneous replaces are marked as such
-// (see replacedByTag): the export only writes them if something else uses them.
+// which replaces them unless another likelihood uses them; its name gets a number if a data set that stays has it.
+// `observables` gets the index in place of the columns of the combined distributions. The combined distributions
+// that the new RooSimultaneous replaces are marked as such (see replacedByTag): the export only writes them if
+// something else uses them.
 //
 // Returns nullptr if the likelihood has a single term that needs none of this.
 RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis const &analysis, RooWorkspace &workspace,
@@ -1541,7 +1542,8 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    };
    for (int mode = 0; !setStates(mode); ++mode) {
    }
-   // The names of the new objects must be free: an object of the document with such a name would be taken for them.
+   // The names of the new index and pdfs must be free: an object of the document with such a name would be taken for
+   // them.
    auto requireFreeName = [&](std::string const &name) {
       if (workspace.arg(name.c_str()) || workspace.data(name.c_str()) || findDataset(datasets, name)) {
          RooJSONFactoryWSTool::error("RooFit needs the name '" + name + "' for the model of the analysis '" +
@@ -1608,8 +1610,30 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
          }
       }
    }
-   std::string const dataName = analysisName + "_data";
-   requireFreeName(dataName);
+   // The data sets of the terms are replaced, unless another likelihood uses them.
+   std::set<std::string> replaced;
+   for (auto const *data : termData) {
+      if (!data) {
+         continue;
+      }
+      std::size_t uses = 0;
+      for (HS3::Likelihood const &likelihood : doc.likelihoods) {
+         for (HS3::LikelihoodTerm const &term : likelihood.terms) {
+            auto const *dataRef = std::get_if<HS3::DataRef>(&term.data);
+            uses += dataRef && dataRef->name == (*data)->GetName();
+         }
+      }
+      if (uses == 1) {
+         replaced.insert((*data)->GetName());
+      }
+   }
+   // The merged data set gets a number if something that stays has its name.
+   std::string dataName = analysisName + "_data";
+   for (int n = 2; workspace.arg(dataName.c_str()) || workspace.data(dataName.c_str()) ||
+                   (findDataset(datasets, dataName) && !replaced.count(dataName));
+        ++n) {
+      dataName = analysisName + "_data_" + std::to_string(n);
+   }
    MergedData mergedData{dataName, vars, sources};
    RooDataSet *merged = &mergedData.data();
    auto precise = [](double value) {
@@ -1685,19 +1709,8 @@ RooSimultaneous *flatModelOfLikelihood(HS3Document const &doc, HS3::Analysis con
    observables.removeAll();
    observables.add(mergedObservables);
 
-   // The data sets of the terms are replaced, unless another likelihood uses them.
    for (auto *data : termData) {
-      if (!data) {
-         continue;
-      }
-      std::size_t uses = 0;
-      for (HS3::Likelihood const &likelihood : doc.likelihoods) {
-         for (HS3::LikelihoodTerm const &term : likelihood.terms) {
-            auto const *dataRef = std::get_if<HS3::DataRef>(&term.data);
-            uses += dataRef && dataRef->name == (*data)->GetName();
-         }
-      }
-      if (uses == 1) {
+      if (data && replaced.count((*data)->GetName())) {
          data->reset();
       }
    }
