@@ -5870,6 +5870,11 @@ TEST(RooFitHS3, CombinedDistImportErrors)
    expectImportThrowsWithError(nested("other", "simPdf"), "the combined distribution 'simPdf' is a component of "
                                                           "itself, directly or through other combined distributions");
    expectImportThrowsWithError(nested("other", "inner"), "the combined distribution 'inner' is a component of itself");
+   // Another distribution of the same name comes first.
+   expectImportThrowsWithError(replaced(makeJSON(R"(["sample"])", good), R"({"name": "simPdf")",
+                                        R"({"name": "simPdf", "type": "gaussian_dist", "x": "x", "mean": 3.0, )"
+                                        R"("sigma": 1.0}, {"name": "simPdf")"),
+                               "duplicate name 'simPdf'");
 }
 
 namespace {
@@ -6102,6 +6107,10 @@ TEST(RooFitHS3, CombinedDataImportErrors)
                R"({"name": "obs2", "type": "combined", "columns": ["sample"], "components": [{"key": ["a"], )"
                R"("dataset": "obs"}]}, {"name": "obs",)"),
       "the combined data set 'obs' is a component of itself, directly or through other combined data sets");
+   // Another data set of the same name comes first.
+   expectImportThrowsWithError(
+      replaced(makeJSON(good), R"({"name": "obs",)", unbinnedData("obs", "x", "[1.0]") + R"(, {"name": "obs",)"),
+      "duplicate name 'obs'");
 }
 
 // A likelihood that pairs a combined_dist with a combined data set: HS3 treats a key without sub-data set as an
