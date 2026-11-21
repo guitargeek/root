@@ -151,19 +151,19 @@ private:
    void checkCombinedData();
    void checkNestedColumns(CombinedDist const &dist, std::string const &name, std::string const &path);
 
-   // The combined objects (of type `Body_t`) that `name` contains, directly or through others, with their names.
+   // The combined objects (of type `Body_t`) that `combined` contains, directly or through others, with their names.
    template <class Body_t, class Objects_t>
-   std::map<std::string, Body_t const *> nestedCombined(Objects_t const &objects, std::string const &name) const
+   std::map<std::string, Body_t const *> nestedCombined(Objects_t const &objects, Body_t const &combined) const
    {
       std::map<std::string, Body_t const *> nested;
-      std::vector<std::string> pending{name};
+      std::vector<Body_t const *> pending{&combined};
       while (!pending.empty()) {
-         auto const *combined = find<Body_t>(objects, pending.back());
+         Body_t const *outer = pending.back();
          pending.pop_back();
-         for (auto const &component : combined->components) {
+         for (auto const &component : outer->components) {
             auto const *inner = find<Body_t>(objects, component.ref.name);
             if (inner && nested.emplace(component.ref.name, inner).second) {
-               pending.push_back(component.ref.name);
+               pending.push_back(inner);
             }
          }
       }
@@ -177,7 +177,8 @@ private:
       bool found = false;
       for (std::size_t i = 0; i < objects.size(); ++i) {
          std::string const &name = objects[i].name;
-         if (std::holds_alternative<Body_t>(objects[i].body) && nestedCombined<Body_t>(objects, name).count(name)) {
+         auto const *combined = std::get_if<Body_t>(&objects[i].body);
+         if (combined && nestedCombined(objects, *combined).count(name)) {
             error(at(section, i, name), "the combined " + what + " '" + name +
                                            "' is a component of itself, directly or through other combined " + what +
                                            "s");
@@ -478,7 +479,7 @@ void Validator::checkCombinedData()
 // that contains it selects by as well.
 void Validator::checkNestedColumns(CombinedDist const &dist, std::string const &name, std::string const &path)
 {
-   for (auto const &[innerName, inner] : nestedCombined<CombinedDist>(_doc.distributions, name)) {
+   for (auto const &[innerName, inner] : nestedCombined(_doc.distributions, dist)) {
       for (std::string const &column : inner->columns) {
          if (std::find(dist.columns.begin(), dist.columns.end(), column) != dist.columns.end()) {
             error(path, "the combined_dist '" + innerName + "' has the column '" + column +
