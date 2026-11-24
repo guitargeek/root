@@ -23,8 +23,13 @@
 #include "gtest/gtest.h"
 
 #include <memory>
+#include <vector>
 
 class RooAbsPdf;
+class RooAbsData;
+
+/// Evaluate a function on a dataset with the RooFit::Evaluator.
+std::vector<double> getValues(RooAbsReal const &real, RooAbsData const &data);
 
 class PDFTest : public ::testing::Test {
 protected:

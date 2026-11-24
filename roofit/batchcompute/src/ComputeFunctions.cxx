@@ -321,7 +321,9 @@ __rooglobal__ void computeChiSquare(Batches &batches)
    constexpr double ln2 = 0.693147180559945309417232121458;
    for (size_t i = BEGIN; i < batches.nEvents; i += STEP) {
       double arg = (ndof - 2) * fast_log(X[i]) - X[i] - ndof * ln2;
-      batches.output[i] *= fast_exp(0.5 * arg);
+      // Like RooChiSquarePdf::evaluate(), which is zero for x <= 0. Without
+      // this, the value at x = 0 would be infinite for ndof < 2.
+      batches.output[i] = X[i] > 0. ? batches.output[i] * fast_exp(0.5 * arg) : 0.;
    }
 }
 
