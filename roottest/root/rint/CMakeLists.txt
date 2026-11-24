@@ -76,3 +76,14 @@ if(NOT (APPLE AND CMAKE_HOST_SYSTEM_PROCESSOR STREQUAL "x86_64"))
                     MACRO valPrinterTypeId.C
                     OUTREF valPrinterTypeId${ref_suffix})
 endif()
+
+# issue 8446: with -q, root prints nothing but the output of what it processes
+ROOTTEST_ADD_TEST(quitNoBanner
+                  COMMAND ${ROOT_root_CMD} -b -q
+                  FAILREGEX "Welcome to ROOT")
+
+ROOTTEST_ADD_TEST(quitNoPrintouts
+                  PRECMD ${ROOT_root_CMD} -b -q -l "${CMAKE_CURRENT_SOURCE_DIR}/quitNoPrintouts.C(true)"
+                  COMMAND ${ROOT_root_CMD} -b -q quitNoPrintouts.root ${CMAKE_CURRENT_SOURCE_DIR}/quitNoPrintouts.C
+                  OUTREF quitNoPrintouts.ref
+                  FAILREGEX "Processing|Attaching|TFile \\*")

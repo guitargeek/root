@@ -12,7 +12,7 @@ An extensive Users Guide and API Reference are available from that website.
 	parser.add_argument('-e', help='Execute the command passed between single quotes')
 	parser.add_argument('-n', help='Do not execute logon and logoff macros as specified in .rootrc')
 	parser.add_argument('-t', help='Enable thread-safety and implicit multi-threading (IMT)')
-	parser.add_argument('-q', help='Exit after processing command line macro files')
+	parser.add_argument('-q', help='Exit after processing command line macro files, without banner or progress messages')
 	parser.add_argument('-l', help='Do not show the ROOT banner')
 	parser.add_argument('-a', help='Show the ROOT splash screen (Windows only)')
 	parser.add_argument('-config', help='print ./configure options')

@@ -116,7 +116,7 @@ ROOTTEST_ADD_TEST(exectsautoparse
 
 ROOTTEST_ADD_TEST(exectsinclude
                  MACRO  exectsinclude.C
-                 OUTCNVCMD grep -v -e "Line processed"
+                 OUTCNVCMD sed -e "/Line processed/d"
                  OUTREF exectsinclude.ref)
 
 ROOTTEST_ADD_TEST(execautoloadts

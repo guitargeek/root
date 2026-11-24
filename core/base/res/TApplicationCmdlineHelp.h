@@ -15,7 +15,7 @@ OPTIONS:
   -e, --execute                        Execute the command passed between single quotes
   -n, --no-logon-logoff                Do not execute logon and logoff macros as specified in .rootrc
   -t, --enable-threading               Enable thread-safety and implicit multi-threading (IMT)
-  -q, --quit-after-processing          Exit after processing command line macro files
+  -q, --quit-after-processing          Exit after processing command line macro files, without banner or progress messages
   -l, --no-banner                      Do not show the ROOT banner
   -config                              print ./configure options
   -h, -?, --help                       Show summary of options

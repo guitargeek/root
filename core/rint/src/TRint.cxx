@@ -189,7 +189,7 @@ TRint::TRint(const char *appClassName, Int_t *argc, char **argv, void *options, 
 
    gBenchmark = new TBenchmark();
 
-   if (!noLogo && !NoLogoOpt() && !InputFiles()) {
+   if (!noLogo && !NoLogoOpt() && !QuitOpt() && !InputFiles()) {
       Bool_t lite = (Bool_t) gEnv->GetValue("Rint.WelcomeLite", 0);
       PrintLogo(lite);
    }
@@ -451,10 +451,15 @@ void TRint::Run(Bool_t retrn)
                      file->String().Prepend("\\\\");
                   file->String().ReplaceAll("\\","/");
                   const char *rfile = (const char*)file->String();
-                  Printf("Attaching file %s as _file%d...", rfile, nfile);
-                  snprintf(cmd, kMAXPATHLEN+50, "TFile *_file%d = TFile::Open(\"%s\")", nfile++, rfile);
+                  // With "-q", only print what the user asked for: no
+                  // progress message, and the ";" suppresses the value echo.
+                  if (!QuitOpt())
+                     Printf("Attaching file %s as _file%d...", rfile, nfile);
+                  snprintf(cmd, kMAXPATHLEN + 50, "TFile *_file%d = TFile::Open(\"%s\")%s", nfile++, rfile,
+                           QuitOpt() ? ";" : "");
                } else {
-                  Printf("Processing %s...", (const char*)file->String());
+                  if (!QuitOpt())
+                     Printf("Processing %s...", (const char *)file->String());
                   snprintf(cmd, kMAXPATHLEN+50, ".x %s", (const char*)file->String());
                }
             }
