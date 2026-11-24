@@ -18,7 +18,7 @@ endif()
 
 ROOTTEST_ADD_TEST(cachedChain
                   MACRO runcachedchain.C
-                  OUTCNVCMD grep -v -e "no dictionary for class" -e "trying to read an emulated class (AliESDEvent)"
+                  OUTCNVCMD sed -e "/no dictionary for class/d" -e "/trying to read an emulated class (AliESDEvent)/d"
                   OUTREF cachedchain.ref
                   DEPENDS autocache)
 
