@@ -20,11 +20,13 @@
 #include "TInterpreter.h"
 #include "TROOT.h"
 #include "TSystem.h"
+#include "TVirtualMutex.h"
 #include "TVirtualPad.h"
 #include "RConfigure.h"
 
 // Standard
 #include <any>
+#include <atomic>
 #include <string>
 #include <sstream>
 #include <utility>
@@ -99,9 +101,44 @@ PyObject *PyObjRefCounterAsStdAny(PyObject * /*self*/, PyObject *args)
 
 namespace {
 
+#ifdef Py_GIL_DISABLED
+/// Whether the GIL is disabled; needs a thread attached to Python.
+bool IsGILDisabled()
+{
+   PyObject *isGILEnabled = PySys_GetObject("_is_gil_enabled");
+   PyObject *res = isGILEnabled ? PyObject_CallNoArgs(isGILEnabled) : nullptr;
+   bool disabled = res == Py_False;
+   Py_XDECREF(res);
+   PyErr_Clear();
+   return disabled;
+}
+
+/// IsGILDisabled(), as of the last check by a thread attached to Python. It
+/// can change at run time, when a module that needs the GIL enables it.
+std::atomic<bool> gGILDisabled{false};
+#endif
+
+/// Whether this thread can run Python code, although it may hold a lock of
+/// ROOT if ROOT runs multithreaded: only if it doesn't need to wait for the
+/// GIL, whose holder may be waiting for that lock.
+bool CanRunPythonUnderROOTLock()
+{
+   if (!gGlobalMutex)
+      return true;
+#ifdef Py_GIL_DISABLED
+   if (PyThreadState_GetUnchecked() && !PyErr_Occurred())
+      gGILDisabled = IsGILDisabled();
+   return gGILDisabled;
+#else
+   return false;
+#endif
+}
+
 /// Turns a ROOT warning into a Python warning, see ROOT::Internal::SetWarningHandler().
 bool WarningHandler(const char *location, const char *msg)
 {
+   if (!CanRunPythonUnderROOTLock())
+      return false;
    PyGILState_STATE state = PyGILState_Ensure();
    // Python code can't run while an exception is pending, e.g. a previous
    // warning turned into an error: decline, and ROOT prints the warning.
@@ -133,6 +170,9 @@ int GUIEventInputHook()
 /// Turn ROOT warnings into Python warnings.
 PyObject *InstallWarningHandler(PyObject * /*self*/, PyObject * /*args*/)
 {
+#ifdef Py_GIL_DISABLED
+   gGILDisabled = IsGILDisabled();
+#endif
    ROOT::Internal::SetWarningHandler(&WarningHandler);
    Py_RETURN_NONE;
 }
