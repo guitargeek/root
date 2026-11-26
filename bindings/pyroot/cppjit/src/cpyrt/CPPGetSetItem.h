@@ -12,6 +12,8 @@ public:
 
 public:
   PyCallable* Clone() override { return new CPPSetItem(*this); }
+  PyObject* Call(CPPInstance*& self, cpyrt_PyArgs_t args, size_t nargsf,
+                 PyObject* kwds, CallContext* ctxt) override;
 
 protected:
   bool ProcessArgs(PyCallArgs& args) override;

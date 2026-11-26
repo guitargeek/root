@@ -22,15 +22,11 @@ public:
   virtual bool HasState() { return false; }
 };
 
-// special case needed for CPPSetItem
+// special case needed for CPPSetItem: assigns CallContext::fAssignable, if set,
+// to the returned reference
 class RefExecutor : public Executor {
 public:
-  RefExecutor() : fAssignable(nullptr) {}
-  virtual bool SetAssignable(PyObject*);
   bool HasState() override { return true; }
-
-protected:
-  PyObject* fAssignable;
 };
 
 // create/destroy executor from fully qualified type (public API)

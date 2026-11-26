@@ -4,6 +4,7 @@
 using namespace cppjit;
 #include "CPPConstructor.h"
 #include "CPPInstance.h"
+#include "Converters.h"
 #include "Executors.h"
 #include "MemoryRegulator.h"
 #include "ProxyWrappers.h"
@@ -81,13 +82,12 @@ PyObject* cpyrt::CPPConstructor::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
     return nullptr;
   }
 
-  const auto cppScopeFlags = ((CPPScope*)Py_TYPE(self))->fFlags;
+  const bool implicitCall = IsActiveImplicitCall((PyObject*)Py_TYPE(self));
 
   // Do nothing if the constructor is explicit and we are in an implicit
   // conversion context. See also the ConvertImplicit() helper in
   // Converters.cxx.
-  if ((cppScopeFlags & CPPScope::kActiveImplicitCall) &&
-      interop::IsExplicit(GetMethod())) {
+  if (implicitCall && interop::IsExplicit(GetMethod())) {
     // FIXME: Cases with explicit marked std::complex constructors where we
     // expect implicit conversionss
     if (interop::GetMethodSignature(GetMethod(), true).find("std::complex") ==
@@ -150,7 +150,7 @@ PyObject* cpyrt::CPPConstructor::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
 
   } else {
     // translate the arguments
-    if (cppScopeFlags & CPPScope::kActiveImplicitCall)
+    if (implicitCall)
       ctxt->fFlags |= CallContext::kNoImplicit;
     if (!this->ConvertAndSetArgs(cargs.fArgs, cargs.fNArgsf, ctxt))
       return nullptr;

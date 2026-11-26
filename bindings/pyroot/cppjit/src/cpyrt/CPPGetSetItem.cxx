@@ -42,18 +42,29 @@ bool cpyrt::CPPSetItem::InitExecutor_(Executor*& executor, CallContext*) {
 }
 
 //-----------------------------------------------------------------------------
+PyObject* cpyrt::CPPSetItem::Call(CPPInstance*& self, cpyrt_PyArgs_t args,
+                                  size_t nargsf, PyObject* kwds,
+                                  CallContext* ctxt) {
+  // Use the last element of args for assignment upon return. It is passed on in
+  // the call context, as other threads may call this method concurrently.
+  Py_ssize_t nArgs = cpyrt_PyArgs_GET_SIZE(args, nargsf);
+  ctxt->fAssignable =
+      1 < nArgs ? cpyrt_PyArgs_GET_ITEM(args, nArgs - 1) : nullptr;
+  PyObject* result = CPPMethod::Call(self, args, nargsf, kwds, ctxt);
+  ctxt->fAssignable = nullptr;
+  return result;
+}
+
+//-----------------------------------------------------------------------------
 bool cpyrt::CPPSetItem::ProcessArgs(PyCallArgs& cargs) {
-  // Prepare executor with a buffer for the return value.
   Py_ssize_t nArgs = cpyrt_PyArgs_GET_SIZE(cargs.fArgs, cargs.fNArgsf);
   if (nArgs <= 1) {
     PyErr_SetString(PyExc_TypeError, "insufficient arguments to __setitem__");
     return false;
   }
 
-  // use the last element of args for assignment upon return, then slice it from
-  // the (unrolled) actual arguments
-  ((RefExecutor*)this->GetExecutor())
-      ->SetAssignable(cpyrt_PyArgs_GET_ITEM(cargs.fArgs, nArgs - 1));
+  // the last element of args is assigned upon return (see Call()), so slice
+  // it from the (unrolled) actual arguments
 
   // see whether any of the arguments is a tuple to be unrolled
   Py_ssize_t realsize = 0;
