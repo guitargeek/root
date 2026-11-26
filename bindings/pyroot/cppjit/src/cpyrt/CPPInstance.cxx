@@ -568,10 +568,20 @@ static inline PyObject* eqneq_binop(CPPClass* klass, PyObject* self,
   PyObject* args = PyTuple_New(1);
   Py_INCREF(obj);
   PyTuple_SET_ITEM(args, 0, obj);
+#ifdef Py_GIL_DISABLED
+  // the overload is shared by all threads, so bind a copy to self
+  PyObject* bound = CPPOverload_Type.tp_descr_get(binop, self, nullptr);
+  if (bound)
+    ((CPPOverload*)bound)->fFlags = ((CPPOverload*)binop)->fFlags;
+  PyObject* result =
+      bound ? CPPOverload_Type.tp_call(bound, args, nullptr) : nullptr;
+  Py_XDECREF(bound);
+#else
   // since this overload is "ours", don't have to worry about rebinding
   ((CPPOverload*)binop)->fSelf = (CPPInstance*)self;
   PyObject* result = CPPOverload_Type.tp_call(binop, args, nullptr);
   ((CPPOverload*)binop)->fSelf = nullptr;
+#endif
   Py_DECREF(args);
 
   if (!result) {

@@ -112,7 +112,12 @@ PyTypeObject TypedefPointerToClass_Type = {
 static PyMethodObject* free_list;
 static int numfree = 0;
 #ifndef PyMethod_MAXFREELIST
+#ifdef Py_GIL_DISABLED
+// the free list is shared between threads, so only use it with the GIL
+#define PyMethod_MAXFREELIST 0
+#else
 #define PyMethod_MAXFREELIST 256
+#endif
 #endif
 
 //-----------------------------------------------------------------------------
@@ -201,6 +206,12 @@ static PyObject* im_call(PyObject* meth, PyObject* args, PyObject* kw) {
   PyCFunctionObject* func =
       (PyCFunctionObject*)CustomInstanceMethod_GET_FUNCTION(meth);
 
+#ifdef Py_GIL_DISABLED
+  // the function is globally shared, so bind a copy to "self"
+  PyObject* bound = PyCFunction_NewEx(func->m_ml, self, func->m_module);
+  PyObject* result = bound ? PyObject_Call(bound, args, kw) : nullptr;
+  Py_XDECREF(bound);
+#else
   // the function is globally shared, so set and reset its "self" (ok, b/c of
   // GIL)
   Py_INCREF(self);
@@ -208,6 +219,7 @@ static PyObject* im_call(PyObject* meth, PyObject* args, PyObject* kw) {
   PyObject* result = PyObject_Call((PyObject*)func, args, kw);
   func->m_self = nullptr;
   Py_DECREF(self);
+#endif
   Py_DECREF(args);
   return result;
 }
