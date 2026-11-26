@@ -413,16 +413,19 @@ interop::TCppType_t interop::GetReferencedType(TCppType_t type, bool rvalue) {
 }
 
 bool interop::IsRValueReferenceType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::GetValueKind(type) == Cpp::ValueKind::RValue;
 }
 
 bool interop::IsLValueReferenceType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::GetValueKind(type) == Cpp::ValueKind::LValue;
 }
 
 // Whether the callee can rebind a pointer through this reference (T*&);
 // false for T* const& and for references to non-pointers.
 bool interop::IsMutablePtrRefType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   if (!Cpp::IsReferenceType(type))
     return false;
   TCppType_t nonref = Cpp::GetNonReferenceType(type);
@@ -430,9 +433,13 @@ bool interop::IsMutablePtrRefType(TCppType_t type) {
          !Cpp::HasTypeQualifier(nonref, Cpp::QualKind::Const);
 }
 
-bool interop::IsClassType(TCppType_t type) { return Cpp::IsRecordType(type); }
+bool interop::IsClassType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsRecordType(type);
+}
 
 bool interop::IsIntegerType(TCppType_t type, bool* is_signed /*= nullptr*/) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   if (is_signed) {
     Cpp::Signedness sign;
     bool res = Cpp::IsIntegerType(type, &sign);
@@ -443,10 +450,12 @@ bool interop::IsIntegerType(TCppType_t type, bool* is_signed /*= nullptr*/) {
 }
 
 bool interop::IsPointerType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsPointerType(type);
 }
 
 bool interop::IsFunctionPointerType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsFunctionPointerType(type);
 }
 
@@ -949,13 +958,18 @@ interop::TCppScope_t interop::GetGlobalScope() {
   return s_global;
 }
 
-bool interop::IsTemplate(TCppScope_t handle) { return Cpp::IsTemplate(handle); }
+bool interop::IsTemplate(TCppScope_t handle) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsTemplate(handle);
+}
 
 bool interop::IsTemplateInstantiation(TCppScope_t handle) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsTemplateSpecialization(handle);
 }
 
 bool interop::IsTypedefed(TCppScope_t handle) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsTypedefed(handle);
 }
 
@@ -1062,6 +1076,7 @@ size_t interop::SizeOfType(TCppType_t klass) {
 }
 
 bool interop::IsBuiltin(const std::string& type_name) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   static std::set<std::string> s_builtins = {"bool",
                                              "char",
                                              "signed char",
@@ -1088,7 +1103,10 @@ bool interop::IsBuiltin(const std::string& type_name) {
   return false;
 }
 
-bool interop::IsBuiltin(TCppType_t type) { return Cpp::IsBuiltin(type); }
+bool interop::IsBuiltin(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsBuiltin(type);
+}
 
 bool interop::IsComplete(TCppScope_t scope) {
   std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
@@ -1318,24 +1336,34 @@ bool interop::IsNamespace(TCppScope_t scope) {
 }
 
 bool interop::IsClass(TCppScope_t scope) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   // Test if this scope represents a namespace.
   return Cpp::IsClass(scope);
 }
 //
 bool interop::IsAbstract(TCppScope_t scope) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   // Test if this type may not be instantiated.
   return Cpp::IsAbstract(scope);
 }
 
-bool interop::IsEnumScope(TCppScope_t scope) { return Cpp::IsEnumScope(scope); }
+bool interop::IsEnumScope(TCppScope_t scope) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsEnumScope(scope);
+}
 
 bool interop::IsEnumConstant(TCppScope_t scope) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsEnumConstant(interop::GetUnderlyingScope(scope));
 }
 
-bool interop::IsEnumType(TCppType_t type) { return Cpp::IsEnumType(type); }
+bool interop::IsEnumType(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsEnumType(type);
+}
 
 bool interop::IsAggregate(TCppScope_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   // Test if this type is a "plain old data" type
   return Cpp::IsAggregate(type);
 }
@@ -1346,7 +1374,10 @@ bool interop::IsDefaultConstructable(TCppScope_t scope) {
   return Cpp::HasDefaultConstructor(scope);
 }
 
-bool interop::IsVariable(TCppScope_t scope) { return Cpp::IsVariable(scope); }
+bool interop::IsVariable(TCppScope_t scope) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsVariable(scope);
+}
 
 void interop::GetAllCppNames(TCppScope_t scope,
                              std::set<std::string>& cppnames) {
@@ -1733,6 +1764,7 @@ std::string interop::GetMethodSignature(TCppMethod_t method,
 }
 
 interop::TCppType_t interop::GetFnTypeFromStdFn(TCppType_t fn_type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   fn_type = Cpp::IsReferenceType(fn_type) ? Cpp::GetNonReferenceType(fn_type)
                                           : fn_type;
   fn_type =
@@ -1748,6 +1780,7 @@ interop::TCppType_t interop::GetFnTypeFromStdFn(TCppType_t fn_type) {
 
 void interop::GetFnTypeSig(TCppType_t fn_type,
                            std::vector<TCppType_t>& arg_types) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   if (!fn_type)
     return;
   fn_type = Cpp::IsReferenceType(fn_type) ? Cpp::GetNonReferenceType(fn_type)
@@ -1784,16 +1817,19 @@ bool interop::GetFnTypeSigAsString(TCppType_t fn_type, std::string& ret_type,
 }
 
 bool interop::IsSameType(TCppType_t typ1, TCppType_t typ2) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsSameType(typ1, typ2);
 }
 
 bool interop::IsFunctionType(TCppType_t typ) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   typ = Cpp::IsReferenceType(typ) ? Cpp::GetNonReferenceType(typ) : typ;
   typ = Cpp::IsPointerType(typ) ? Cpp::GetPointeeType(typ) : typ;
   return Cpp::IsFunctionProtoType(typ);
 }
 
 bool interop::IsSimilarFnTypes(TCppType_t typ1, TCppType_t typ2) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   typ1 = Cpp::IsReferenceType(typ1) ? Cpp::GetNonReferenceType(typ1) : typ1;
   typ2 = Cpp::IsReferenceType(typ2) ? Cpp::GetNonReferenceType(typ2) : typ2;
   typ1 = Cpp::IsPointerType(typ1) ? Cpp::GetPointeeType(typ1) : typ1;
@@ -1845,10 +1881,12 @@ bool interop::ExistsMethodTemplate(TCppScope_t scope, const std::string& name) {
 }
 
 bool interop::IsTemplatedMethod(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsTemplatedFunction(method);
 }
 
 bool interop::IsStaticTemplate(TCppScope_t scope, const std::string& name) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   std::vector<TCppMethod_t> candidate_methods;
   Cpp::GetClassTemplatedMethods(name, scope, candidate_methods);
   bool is_static = true;
@@ -1962,6 +2000,7 @@ interop::TCppMethod_t interop::GetGlobalOperator(TCppScope_t scope,
                                                  const std::string& lc,
                                                  const std::string& rc,
                                                  const std::string& opname) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   std::string rc_type = type_remap(rc, lc);
   std::string lc_type = type_remap(lc, rc);
 
@@ -1999,34 +2038,42 @@ interop::TCppMethod_t interop::GetGlobalOperator(TCppScope_t scope,
 
 // method properties ---------------------------------------------------------
 bool interop::IsDeletedMethod(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsFunctionDeleted(method);
 }
 
 bool interop::IsPublicMethod(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsPublicMethod(method);
 }
 
 bool interop::IsProtectedMethod(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsProtectedMethod(method);
 }
 
 bool interop::IsPrivateMethod(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsPrivateMethod(method);
 }
 
 bool interop::IsConstructor(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsConstructor(method);
 }
 
 bool interop::IsDestructor(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsDestructor(method);
 }
 
 bool interop::IsStaticMethod(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsStaticMethod(method);
 }
 
 bool interop::IsExplicit(TCppMethod_t method) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsExplicit(method);
 }
 
@@ -2045,6 +2092,7 @@ bool interop::CheckDatamember(TCppScope_t scope, const std::string& name) {
 }
 
 bool interop::IsLambdaClass(TCppType_t type) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsLambdaClass(type);
 }
 
@@ -2121,22 +2169,29 @@ intptr_t interop::GetDatamemberOffset(TCppScope_t var, TCppScope_t klass) {
 
 // data member properties ----------------------------------------------------
 bool interop::IsPublicData(TCppScope_t datamem) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsPublicVariable(datamem);
 }
 
 bool interop::IsProtectedData(TCppScope_t datamem) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsProtectedVariable(datamem);
 }
 
 bool interop::IsPrivateData(TCppScope_t datamem) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsPrivateVariable(datamem);
 }
 
 bool interop::IsStaticDatamember(TCppScope_t var) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
   return Cpp::IsStaticVariable(interop::GetUnderlyingScope(var));
 }
 
-bool interop::IsConstVar(TCppScope_t var) { return Cpp::IsConstVariable(var); }
+bool interop::IsConstVar(TCppScope_t var) {
+  std::lock_guard<RInterOpMutex> Lock(InterOpMutex);
+  return Cpp::IsConstVariable(var);
+}
 
 interop::TCppMethod_t interop::ReduceReturnType(TCppMethod_t fn,
                                                 TCppType_t reduce) {
