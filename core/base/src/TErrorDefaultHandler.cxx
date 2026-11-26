@@ -17,7 +17,6 @@
 #include <TError.h>
 #include <ThreadLocalStorage.h>
 #include <TSystem.h>
-#include <TVirtualMutex.h>
 
 #include <cstdarg>
 #include <cstdio>
@@ -196,7 +195,7 @@ void WarningHandlerErrorHandler(Int_t level, Bool_t abort, const char *location,
    if (level < gErrorIgnoreLevel)
       return;
 
-   if (level >= kWarning && level < kError && !gGlobalMutex && gWarningHandler(location ? location : "", msg))
+   if (level >= kWarning && level < kError && gWarningHandler(location ? location : "", msg))
       return;
 
    DefaultErrorHandler(level, abort, location, msg);

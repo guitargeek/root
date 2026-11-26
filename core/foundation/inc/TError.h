@@ -70,8 +70,9 @@ using WarningHandlerFunc_t = bool (*)(const char *location, const char *msg);
 /// For the Python bindings: install an error handler that passes warnings to
 /// `handler`, unless it declines them by returning false, and everything else
 /// to DefaultErrorHandler(). While ROOT runs multithreaded (gGlobalMutex is
-/// set) warnings skip the handler: it takes the GIL, which a thread waiting
-/// for ROOT's lock may hold while the reporting thread holds that lock.
+/// set), the reporting thread may hold one of ROOT's locks: the handler must
+/// then decline what it can't take without waiting, e.g. for the GIL, which a
+/// thread waiting for that lock may hold.
 void SetWarningHandler(WarningHandlerFunc_t handler);
 
 } // namespace Internal
