@@ -96,6 +96,10 @@ protected:
   bool GetAddressSpecialCase(PyObject*, void*&) override { return false; }
 };
 
+// whether this thread is calling a constructor of pyclass for an implicit
+// conversion
+bool IsActiveImplicitCall(PyObject* pyclass);
+
 } // namespace cppjit::cpyrt
 
 #endif // !CPYRT_CONVERTERS_H

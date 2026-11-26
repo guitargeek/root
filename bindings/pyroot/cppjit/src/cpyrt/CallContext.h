@@ -25,6 +25,11 @@ struct CallContext {
   ~CallContext() {
     if (fTemps)
       Cleanup();
+    while (fCppTemps) {
+      CppTemporary* next = fCppTemps->fNext;
+      delete fCppTemps;
+      fCppTemps = next;
+    }
     delete fArgsVec;
   }
 
@@ -59,6 +64,14 @@ struct CallContext {
   void AddTemporary(PyObject* pyobj);
   void Cleanup();
 
+  // a C++ object that lives until the call returns
+  template <class T> T& AddCppTemporary() {
+    auto* tmp = new CppTemporaryT<T>{};
+    tmp->fNext = fCppTemps;
+    fCppTemps = tmp;
+    return tmp->fObject;
+  }
+
   Parameter* GetArgs(size_t sz) {
     if (sz != (size_t)-1)
       fNArgs = sz;
@@ -87,10 +100,23 @@ public:
   PyObject* fPyContext;
   uint32_t fFlags;
 
+  // for __setitem__, the value to assign to the reference that the call returns
+  // (borrowed)
+  PyObject* fAssignable = nullptr;
+
 private:
   struct Temporary {
     PyObject* fPyObject;
     Temporary* fNext;
+  };
+
+  struct CppTemporary {
+    virtual ~CppTemporary() = default;
+    CppTemporary* fNext = nullptr;
+  };
+
+  template <class T> struct CppTemporaryT : CppTemporary {
+    T fObject{};
   };
 
   // payload
@@ -98,6 +124,7 @@ private:
   std::vector<Parameter>* fArgsVec;
   size_t fNArgs;
   Temporary* fTemps;
+  CppTemporary* fCppTemps = nullptr;
 };
 
 inline bool IsSorted(uint64_t flags) { return flags & CallContext::kIsSorted; }

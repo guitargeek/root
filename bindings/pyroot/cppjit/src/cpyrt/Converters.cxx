@@ -46,6 +46,27 @@ static ConvFactories_t gConvFactories;
 // special objects
 extern PyObject* gNullPtrObject;
 extern PyObject* gDefaultObject;
+
+// The classes whose constructor this thread calls for an implicit conversion;
+// per thread, as it changes how these constructors resolve.
+static thread_local std::vector<PyObject*> tActiveImplicitCalls;
+
+bool IsActiveImplicitCall(PyObject* pyclass) {
+  return std::find(tActiveImplicitCalls.begin(), tActiveImplicitCalls.end(),
+                   pyclass) != tActiveImplicitCalls.end();
+}
+
+// Storage for a converted argument that has to live until the call returns.
+// With the GIL, the converter's own buffer does. Without it, threads calling
+// the same method share the converter, so each call gets its own.
+template <class T> static inline T& ArgBuffer(T& member, CallContext* ctxt) {
+#ifdef Py_GIL_DISABLED
+  if (ctxt)
+    return ctxt->AddCppTemporary<T>();
+#endif
+  (void)ctxt;
+  return member;
+}
 } // namespace cppjit::cpyrt
 
 // Define our own PyUnstable_Object_IsUniqueReferencedTemporary function if the
@@ -556,7 +577,7 @@ static inline cpyrt::CPPInstance* ConvertImplicit(interop::TCppScope_t klass,
   Py_INCREF(pyobject);
   PyTuple_SET_ITEM(args, 0, pyobject);
 
-  ((CPPScope*)pyscope)->fFlags |= CPPScope::kActiveImplicitCall;
+  tActiveImplicitCalls.push_back(pyscope);
   CPPInstance* pytmp = (CPPInstance*)PyObject_Call(pyscope, args, NULL);
   if (!pytmp && PyTuple_CheckExact(pyobject)) {
     // special case: allow implicit conversion from given set of arguments in
@@ -564,7 +585,7 @@ static inline cpyrt::CPPInstance* ConvertImplicit(interop::TCppScope_t klass,
     PyErr_Clear();
     pytmp = (CPPInstance*)PyObject_Call(pyscope, pyobject, NULL);
   }
-  ((CPPScope*)pyscope)->fFlags &= ~CPPScope::kActiveImplicitCall;
+  tActiveImplicitCalls.pop_back();
 
   Py_DECREF(args);
   Py_DECREF(pyscope);
@@ -1167,9 +1188,10 @@ bool cpyrt::ComplexDConverter::SetArg(PyObject* pyobject, Parameter& para,
                                       CallContext* ctxt) {
   const Py_complex& pc = PyComplex_AsCComplex(pyobject);
   if (pc.real != -1.0 || !PyErr_Occurred()) {
-    fBuffer.real(pc.real);
-    fBuffer.imag(pc.imag);
-    para.fValue.fVoidp = &fBuffer;
+    auto& buffer = ArgBuffer(fBuffer, ctxt);
+    buffer.real(pc.real);
+    buffer.imag(pc.imag);
+    para.fValue.fVoidp = &buffer;
     para.fTypeCode = 'V';
     return true;
   }
@@ -1372,10 +1394,11 @@ bool cpyrt::CStringConverter::SetArg(PyObject* pyobject, Parameter& para,
 
   if (!ctxt->fPyContext) {
     // use internal buffer as workaround
-    fBuffer = std::string(cstr, len);
+    auto& buffer = ArgBuffer(fBuffer, ctxt);
+    buffer = std::string(cstr, len);
     if (fMaxSize != std::string::npos)
-      fBuffer.resize(fMaxSize, '\0'); // pad remainder of buffer as needed
-    cstr = fBuffer.c_str();
+      buffer.resize(fMaxSize, '\0'); // pad remainder of buffer as needed
+    cstr = buffer.c_str();
   } else
     SetLifeLine(ctxt->fPyContext, pyobject, (intptr_t)this);
 
@@ -2017,8 +2040,9 @@ bool cpyrt::CStringArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
 
   } else if (PySequence_Check(pyobject) && !PyUnicode_Check(pyobject) &&
              !PyBytes_Check(pyobject)) {
-    // for (auto& p : fBuffer) free(p);
-    fBuffer.clear();
+    auto& buffer = ArgBuffer(fBuffer, ctxt);
+    // for (auto& p : buffer) free(p);
+    buffer.clear();
 
     size_t len = (size_t)PySequence_Size(pyobject);
     if (len == (size_t)-1) {
@@ -2027,7 +2051,7 @@ bool cpyrt::CStringArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
       return false;
     }
 
-    fBuffer.reserve(len);
+    buffer.reserve(len);
     for (size_t i = 0; i < len; ++i) {
       PyObject* item = PySequence_GetItem(pyobject, i);
       if (item) {
@@ -2036,7 +2060,7 @@ bool cpyrt::CStringArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
         Py_DECREF(item);
 
         if (p)
-          fBuffer.push_back(p);
+          buffer.push_back(p);
         else {
           PyErr_Format(PyExc_TypeError, "could not convert item %d to string",
                        (int)i);
@@ -2047,7 +2071,7 @@ bool cpyrt::CStringArrayConverter::SetArg(PyObject* pyobject, Parameter& para,
         return false;
     }
 
-    para.fValue.fVoidp = (void*)fBuffer.data();
+    para.fValue.fVoidp = (void*)buffer.data();
     para.fTypeCode = 'p';
     return true;
   }
@@ -2127,8 +2151,9 @@ static inline bool cpyrt_PyUnicodeAsBytes2Buffer(PyObject* pyobject,
                                                                                \
   bool cpyrt::name##Converter::SetArg(PyObject* pyobject, Parameter& para,     \
                                       CallContext* ctxt) {                     \
-    if (cpyrt_PyUnicodeAsBytes2Buffer(pyobject, fBuffer)) {                    \
-      para.fValue.fVoidp = &fBuffer;                                           \
+    auto& buffer = ArgBuffer(fBuffer, ctxt);                                   \
+    if (cpyrt_PyUnicodeAsBytes2Buffer(pyobject, buffer)) {                     \
+      para.fValue.fVoidp = &buffer;                                            \
       para.fTypeCode = 'V';                                                    \
       return true;                                                             \
     }                                                                          \
@@ -2167,9 +2192,10 @@ bool cpyrt::STLWStringConverter::SetArg(PyObject* pyobject, Parameter& para,
                                         CallContext* ctxt) {
   if (PyUnicode_Check(pyobject)) {
     Py_ssize_t len = PyUnicode_GET_LENGTH(pyobject);
-    fBuffer.resize(len);
-    PyUnicode_AsWideChar(pyobject, &fBuffer[0], len);
-    para.fValue.fVoidp = &fBuffer;
+    auto& buffer = ArgBuffer(fBuffer, ctxt);
+    buffer.resize(len);
+    PyUnicode_AsWideChar(pyobject, &buffer[0], len);
+    para.fValue.fVoidp = &buffer;
     para.fTypeCode = 'V';
     return true;
   }
@@ -2225,8 +2251,9 @@ bool cpyrt::STLStringViewConverter::SetArg(PyObject* pyobject, Parameter& para,
   const char* cstr = cpyrt_PyText_AsStringAndSize(pyobject, &len);
   if (cstr) {
     SetLifeLine(ctxt->fPyContext, pyobject, (intptr_t)this);
-    fBuffer = std::string_view(cstr, (std::string_view::size_type)len);
-    para.fValue.fVoidp = &fBuffer;
+    auto& buffer = ArgBuffer(fBuffer, ctxt);
+    buffer = std::string_view(cstr, (std::string_view::size_type)len);
+    para.fValue.fVoidp = &buffer;
     para.fTypeCode = 'V';
     return true;
   }
@@ -2247,8 +2274,9 @@ bool cpyrt::STLStringViewConverter::SetArg(PyObject* pyobject, Parameter& para,
 
       PyErr_Clear();
 
-      fBuffer = *((std::string*)ptr);
-      para.fValue.fVoidp = &fBuffer;
+      auto& buffer = ArgBuffer(fBuffer, ctxt);
+      buffer = *((std::string*)ptr);
+      para.fValue.fVoidp = &buffer;
       para.fTypeCode = 'V';
       return true;
     }

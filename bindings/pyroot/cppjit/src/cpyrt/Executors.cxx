@@ -350,19 +350,6 @@ PyObject* cpyrt::LongDoubleExecutor::Execute(interop::TCppMethod_t method,
 }
 
 //----------------------------------------------------------------------------
-bool cpyrt::RefExecutor::SetAssignable(PyObject* pyobject) {
-  // prepare "buffer" for by-ref returns, used with __setitem__
-  if (pyobject) {
-    Py_INCREF(pyobject);
-    fAssignable = pyobject;
-    return true;
-  }
-
-  fAssignable = nullptr;
-  return false;
-}
-
-//----------------------------------------------------------------------------
 #define CPPJIT_IMPL_REFEXEC(name, type, stype, F1, F2)                         \
   PyObject* cpyrt::name##RefExecutor::Execute(interop::TCppMethod_t method,    \
                                               interop::TCppObject_t self,      \
@@ -373,12 +360,10 @@ bool cpyrt::RefExecutor::SetAssignable(PyObject* pyobject) {
                       "attempt to access a null-pointer");                     \
       return nullptr;                                                          \
     }                                                                          \
-    if (!fAssignable)                                                          \
+    if (!ctxt->fAssignable)                                                    \
       return F1((stype) * ref);                                                \
     else {                                                                     \
-      *ref = (type)F2(fAssignable);                                            \
-      Py_DECREF(fAssignable);                                                  \
-      fAssignable = nullptr;                                                   \
+      *ref = (type)F2(ctxt->fAssignable);                                      \
       if (*ref == (type) - 1 && PyErr_Occurred())                              \
         return nullptr;                                                        \
       Py_INCREF(Py_None);                                                      \
@@ -426,20 +411,17 @@ PyObject* cpyrt::STLStringRefExecutor::Execute(interop::TCppMethod_t method,
   // execute <method> with argument <self, ctxt>, return python string return
   // value
   std::string* result = (std::string*)GILCallR(method, self, ctxt);
-  if (!fAssignable) {
+  if (!ctxt->fAssignable) {
     return PyUnicode_FromStringAndSize(result->c_str(), result->size());
   }
 
-  if (!PyUnicode_Check(fAssignable)) {
+  if (!PyUnicode_Check(ctxt->fAssignable)) {
     PyErr_Format(PyExc_TypeError, "wrong type in assignment (string expected)");
     return nullptr;
   }
 
-  *result = std::string(PyUnicode_AsUTF8(fAssignable),
-                        PyUnicode_GET_LENGTH(fAssignable));
-
-  Py_DECREF(fAssignable);
-  fAssignable = nullptr;
+  *result = std::string(PyUnicode_AsUTF8(ctxt->fAssignable),
+                        PyUnicode_GET_LENGTH(ctxt->fAssignable));
 
   Py_RETURN_NONE;
 }
@@ -711,7 +693,7 @@ PyObject* cpyrt::InstanceRefExecutor::Execute(interop::TCppMethod_t method,
   // executor binds the result to the left-hand side, overwriting if an old
   // object
   PyObject* result = BindCppObject((void*)GILCallR(method, self, ctxt), fClass);
-  if (!result || !fAssignable)
+  if (!result || !ctxt->fAssignable)
     return result;
   else {
     // this generic code is quite slow compared to its C++ equivalent ...
@@ -727,18 +709,14 @@ PyObject* cpyrt::InstanceRefExecutor::Execute(interop::TCppMethod_t method,
       }
       Py_XDECREF(descr);
       Py_DECREF(result);
-      Py_DECREF(fAssignable);
-      fAssignable = nullptr;
       return nullptr;
     }
 
-    PyObject* res2 =
-        PyObject_CallFunction(assign, const_cast<char*>("O"), fAssignable);
+    PyObject* res2 = PyObject_CallFunction(assign, const_cast<char*>("O"),
+                                           ctxt->fAssignable);
 
     Py_DECREF(assign);
     Py_DECREF(result);
-    Py_DECREF(fAssignable);
-    fAssignable = nullptr;
 
     if (res2) {
       Py_DECREF(res2); // typically, *this from operator=()
@@ -766,19 +744,16 @@ PyObject* cpyrt::InstancePtrPtrExecutor::Execute(interop::TCppMethod_t method,
                                                  CallContext* ctxt) {
   // execute <method> with argument <self, ctxt>, construct python C++ proxy
   // object return ptr value
-  if (fAssignable && !CPPInstance_Check(fAssignable))
-    return SetInstanceCheckError(fAssignable);
+  if (ctxt->fAssignable && !CPPInstance_Check(ctxt->fAssignable))
+    return SetInstanceCheckError(ctxt->fAssignable);
 
   void** result = (void**)GILCallR(method, self, ctxt);
-  if (!fAssignable)
+  if (!ctxt->fAssignable)
     return BindCppObject((void*)result, fClass,
                          CPPInstance::kIsPtrPtr | CPPInstance::kIsReference);
 
-  CPPInstance* cppinst = (CPPInstance*)fAssignable;
+  CPPInstance* cppinst = (CPPInstance*)ctxt->fAssignable;
   *result = cppinst->GetObject();
-
-  Py_DECREF(fAssignable);
-  fAssignable = nullptr;
 
   Py_RETURN_NONE;
 }
@@ -789,18 +764,15 @@ PyObject* cpyrt::InstancePtrRefExecutor::Execute(interop::TCppMethod_t method,
                                                  CallContext* ctxt) {
   // execute <method> with argument <self, ctxt>, construct python C++ proxy
   // object ignoring ref) return ptr value
-  if (fAssignable && !CPPInstance_Check(fAssignable))
-    return SetInstanceCheckError(fAssignable);
+  if (ctxt->fAssignable && !CPPInstance_Check(ctxt->fAssignable))
+    return SetInstanceCheckError(ctxt->fAssignable);
 
   void** result = (void**)GILCallR(method, self, ctxt);
-  if (!fAssignable)
+  if (!ctxt->fAssignable)
     return BindCppObject(*result, fClass);
 
-  CPPInstance* cppinst = (CPPInstance*)fAssignable;
+  CPPInstance* cppinst = (CPPInstance*)ctxt->fAssignable;
   *result = cppinst->GetObject();
-
-  Py_DECREF(fAssignable);
-  fAssignable = nullptr;
 
   Py_RETURN_NONE;
 }
