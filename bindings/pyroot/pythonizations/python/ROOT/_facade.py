@@ -237,6 +237,10 @@ class ROOTFacade(types.ModuleType):
         import cppyy.ll
         import cppyy.types
 
+        # without the GIL, Python threads can call into ROOT concurrently
+        if not getattr(sys, "_is_gil_enabled", lambda: True)():
+            cppyy.gbl.ROOT.EnableThreadSafety()
+
         from ._application import PyROOTApplication
         from ._pythonization import _register_pythonizations, pythonization
 
