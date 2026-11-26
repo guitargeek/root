@@ -14,6 +14,7 @@ using namespace cppjit;
 #include "CPPOverload.h"
 #include "CPPScope.h"
 #include "MemoryRegulator.h"
+#include "Mutex.h"
 #include "ProxyWrappers.h"
 #include "PyStrings.h"
 #include "Pythonize.h"
@@ -41,6 +42,7 @@ extern std::unordered_set<interop::TCppScope_t> gPinnedTypes;
 // to prevent having to walk scopes, track python classes by C++ class
 typedef std::unordered_map<interop::TCppScope_t, PyObject*> PyClassMap_t;
 static PyClassMap_t gPyClasses;
+static cpyrt::Mutex gPyClassesMutex; // guards gPyClasses
 
 //- helpers --------------------------------------------------------------------
 
@@ -557,6 +559,7 @@ static PyObject* BuildCppClassBases(interop::TCppScope_t klass) {
 //----------------------------------------------------------------------------
 PyObject* cpyrt::GetScopeProxy(interop::TCppScope_t scope) {
   // Retrieve scope proxy from the known ones.
+  std::lock_guard<Mutex> lock(gPyClassesMutex);
   PyClassMap_t::iterator pci = gPyClasses.find(scope);
   if (pci != gPyClasses.end()) {
     PyObject* pyclass = cpyrt_GetWeakRef(pci->second);
@@ -758,10 +761,30 @@ PyObject* cpyrt::CreateScopeProxy(interop::TCppScope_t scope, PyObject* parent,
       }
     }
 
-    // store a ref from cppjit scope id to new python class
+    // store a ref from cppjit scope id to new python class, unless another
+    // thread stored one meanwhile: then use that instead
+    PyObject* other = nullptr;
     if (pyscope && !(((CPPScope*)pyscope)->fFlags & CPPScope::kIsInComplete)) {
-      gPyClasses[scope] = PyWeakref_NewRef(pyscope, nullptr);
+      PyObject* pyref = PyWeakref_NewRef(pyscope, nullptr);
+      PyObject* dead = nullptr;
+      {
+        std::lock_guard<Mutex> lock(gPyClassesMutex);
+        PyObject*& entry = gPyClasses[scope];
+        if (entry && !(other = cpyrt_GetWeakRef(entry)))
+          dead = entry;
+        if (!other)
+          entry = pyref;
+      }
+      Py_XDECREF(dead);
+      if (other) {
+        Py_DECREF(pyref);
+        Py_DECREF(pyscope);
+        pyscope = other;
+      }
+    }
 
+    if (pyscope && !other &&
+        !(((CPPScope*)pyscope)->fFlags & CPPScope::kIsInComplete)) {
       if (!(((CPPScope*)pyscope)->fFlags & CPPScope::kIsNamespace)) {
         // add python-style features to classes only
         if (!Pythonize(pyscope, scope)) {
