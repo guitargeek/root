@@ -24,7 +24,12 @@ namespace {
 static CPPOverload* free_list;
 static int numfree = 0;
 #ifndef CPPOverload_MAXFREELIST
+#ifdef Py_GIL_DISABLED
+// the free list is shared between threads, so only use it with the GIL
+#define CPPOverload_MAXFREELIST 0
+#else
 #define CPPOverload_MAXFREELIST 32
+#endif
 #endif
 
 // TODO: only used in pythonizations to add Python-side overloads to existing
@@ -553,10 +558,26 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
 
   CPPInstance* im_self = pymeth->fSelf;
 
-  // get local handles to proxy internals
-  auto& methods = pymeth->fMethodInfo->fMethods;
-
-  CPPOverload::Methods_t::size_type nMethods = methods.size();
+  // get local handles to proxy internals: the only method, if there is just
+  // one, or else the one that succeeded before for this signature
+  CPPOverload::MethodInfo_t* info = pymeth->fMethodInfo;
+  PyCallable* single_pc = nullptr;
+  PyCallable* memoized_pc = nullptr;
+  uint64_t sighash = 0;
+  {
+    std::lock_guard<Mutex> lock(info->fMutex);
+    if (info->fMethods.size() == 1)
+      single_pc = info->fMethods[0];
+    else {
+      sighash = HashSignature(args, nargsf);
+      for (const auto& p : info->fDispatchMap) {
+        if (p.first == sighash) {
+          memoized_pc = p.second;
+          break;
+        }
+      }
+    }
+  }
 
   CallContext ctxt{};
   const auto mflags = pymeth->fMethodInfo->fFlags;
@@ -572,25 +593,14 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
   ctxt.fFlags |= (pymeth->fFlags & CallContext::kNoImplicit);
 
   // simple case
-  if (nMethods == 1) {
+  if (single_pc) {
     if (!NoImplicit(&ctxt))
       ctxt.fFlags |= CallContext::kAllowImplicit; // no two rounds needed
-    PyObject* result = methods[0]->Call(im_self, args, nargsf, kwds, &ctxt);
+    PyObject* result = single_pc->Call(im_self, args, nargsf, kwds, &ctxt);
     return HandleReturn(pymeth, im_self, result);
   }
 
-  // otherwise, handle overloading
-  uint64_t sighash = HashSignature(args, nargsf);
-
-  // look for known signatures ...
-  auto& dispatchMap = pymeth->fMethodInfo->fDispatchMap;
-  PyCallable* memoized_pc = nullptr;
-  for (const auto& p : dispatchMap) {
-    if (p.first == sighash) {
-      memoized_pc = p.second;
-      break;
-    }
-  }
+  // otherwise, handle overloading, first with a known signature
   if (memoized_pc) {
     // it is necessary to enable implicit conversions as the memoized call may
     // be from such a conversion case; if the call fails, the implicit flag is
@@ -608,19 +618,34 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
     ResetCallState(pymeth->fSelf, im_self);
   }
 
-  // ... otherwise loop over all methods and find the one that does not fail
-  if (!IsSorted(mflags)) {
+  // ... otherwise loop over all methods and find the one that does not fail;
+  // copy them, as other threads may add overloads during the calls
+  CPPOverload::Methods_t methods;
+  bool sorted;
+  {
+    std::lock_guard<Mutex> lock(info->fMutex);
+    methods = info->fMethods;
+    sorted = IsSorted(info->fFlags);
+  }
+  CPPOverload::Methods_t::size_type nMethods = methods.size();
+  if (!sorted) {
     // sorting is based on priority, which is not stored on the method as it is
     // used only once, so copy the vector of methods into one where the priority
-    // can be stored during sorting
+    // can be stored during sorting; GetPriority() may call into the
+    // interpreter, so do it without holding the lock
     std::vector<std::pair<int, PyCallable*>> pm;
     pm.reserve(methods.size());
     for (auto ptr : methods)
       pm.emplace_back(ptr->GetPriority(), ptr);
     std::stable_sort(pm.begin(), pm.end(), PriorityCmp);
+    CPPOverload::Methods_t unsorted = methods;
     for (CPPOverload::Methods_t::size_type i = 0; i < methods.size(); ++i)
       methods[i] = pm[i].second;
-    pymeth->fMethodInfo->fFlags |= CallContext::kIsSorted;
+    std::lock_guard<Mutex> lock(info->fMutex);
+    if (info->fMethods == unsorted) {
+      info->fMethods = methods;
+      info->fFlags |= CallContext::kIsSorted;
+    }
   }
 
   // three stages, as the C++ ranking: exact matches, standard conversions
@@ -642,17 +667,21 @@ static PyObject* mp_vectorcall(CPPOverload* pymeth, PyObject* const* args,
 
       PyObject* result = methods[i]->Call(im_self, args, nargsf, kwds, &ctxt);
       if (result) {
-        // success: update the dispatch map for subsequent calls
-        if (!memoized_pc)
-          dispatchMap.push_back(std::make_pair(sighash, methods[i]));
-        else {
-          // debatable: apparently there are two methods that map onto the same
-          // sighash and preferring the latest may result in "ping pong."
-          for (auto& p : dispatchMap) {
-            if (p.first == sighash) {
-              p.second = methods[i];
-              break;
-            }
+        // success: update the dispatch map for subsequent calls (look again,
+        // as another thread may have added the signature meanwhile)
+        {
+          std::lock_guard<Mutex> lock(info->fMutex);
+          auto& dispatchMap = info->fDispatchMap;
+          auto it = std::find_if(
+              dispatchMap.begin(), dispatchMap.end(),
+              [sighash](const auto& p) { return p.first == sighash; });
+          if (it == dispatchMap.end())
+            dispatchMap.push_back(std::make_pair(sighash, methods[i]));
+          else {
+            // debatable: apparently there are two methods that map onto the
+            // same sighash and preferring the latest may result in "ping
+            // pong."
+            it->second = methods[i];
           }
         }
 
@@ -990,20 +1019,28 @@ void cpyrt::CPPOverload::Set(const std::string& name,
 //----------------------------------------------------------------------------
 void cpyrt::CPPOverload::AdoptMethod(PyCallable* pc) {
   // Fill in the data of a freshly created method proxy.
+  std::lock_guard<Mutex> lock(fMethodInfo->fMutex);
   fMethodInfo->fMethods.push_back(pc);
   fMethodInfo->fFlags &= ~CallContext::kIsSorted;
 }
 
 //----------------------------------------------------------------------------
 void cpyrt::CPPOverload::MergeOverload(CPPOverload* meth) {
-  if (!HasMethods()) // if fresh method being filled: also copy flags
-    fMethodInfo->fFlags = meth->fMethodInfo->fFlags;
-  fMethodInfo->fMethods.insert(fMethodInfo->fMethods.end(),
-                               meth->fMethodInfo->fMethods.begin(),
-                               meth->fMethodInfo->fMethods.end());
+  Methods_t merged;
+  uint32_t flags;
+  {
+    std::lock_guard<Mutex> lock(meth->fMethodInfo->fMutex);
+    merged.swap(meth->fMethodInfo->fMethods);
+    meth->fMethodInfo->fDispatchMap.clear();
+    flags = meth->fMethodInfo->fFlags;
+  }
+  std::lock_guard<Mutex> lock(fMethodInfo->fMutex);
+  // if fresh method being filled: also copy flags
+  if (fMethodInfo->fMethods.empty())
+    fMethodInfo->fFlags = flags;
+  fMethodInfo->fMethods.insert(fMethodInfo->fMethods.end(), merged.begin(),
+                               merged.end());
   fMethodInfo->fFlags &= ~CallContext::kIsSorted;
-  meth->fMethodInfo->fDispatchMap.clear();
-  meth->fMethodInfo->fMethods.clear();
 }
 
 //----------------------------------------------------------------------------

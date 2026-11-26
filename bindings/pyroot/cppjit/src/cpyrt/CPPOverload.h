@@ -2,9 +2,11 @@
 #define CPYRT_CPPOVERLOAD_H
 
 // Bindings
+#include "Mutex.h"
 #include "PyCallable.h"
 
 // Standard
+#include <atomic>
 #include <map>
 #include <string>
 #include <utility>
@@ -48,7 +50,7 @@ public:
 
   struct MethodInfo_t {
     MethodInfo_t() : fDoc(nullptr), fFlags(CallContext::kNone) {
-      fRefCount = new int(1);
+      fRefCount = new std::atomic<int>(1);
     }
     ~MethodInfo_t();
 
@@ -58,7 +60,11 @@ public:
     PyObject* fDoc;
     uint32_t fFlags;
 
-    int* fRefCount;
+    // shared by the overloads bound by tp_descr_get on every method lookup
+    std::atomic<int>* fRefCount;
+
+    // guards fMethods, fDispatchMap and the kIsSorted flag
+    Mutex fMutex;
 
   private:
     MethodInfo_t(const MethodInfo_t&) = delete;

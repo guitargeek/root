@@ -3,6 +3,7 @@
 
 // Bindings
 #include "CPPScope.h"
+#include "Mutex.h"
 #include "Utility.h"
 
 // Standard
@@ -39,6 +40,7 @@ public:
   CPPOverload* fLowPriority;  // low priority overloads such as void*/void**
 
   TP_DispatchMap_t fDispatchMap;
+  Mutex fDispatchMutex; // guards fDispatchMap
   PyObject* fDoc;
 };
 
