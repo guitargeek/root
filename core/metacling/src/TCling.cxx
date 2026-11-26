@@ -9834,8 +9834,24 @@ bool TCling::IsVoidPointerType(const void * QualTypePtr) const
 
 ////////////////////////////////////////////////////////////////////////////////
 
+namespace {
+/// This thread's interpreter frames (R__LOCKGUARD_CLING), and the deltas that
+/// RewindInterpreterMutex() returned for the user code they run, with the
+/// frame depth. Cling passes a delta back to ApplyToInterpreterMutex() when the
+/// user code returns, but not if it throws: libCling is built without
+/// exceptions, so its frames run no cleanups. ForgetMutexState() then does it.
+struct UserCodeMutexDeltas {
+   int fDepth = 0;
+   std::vector<std::pair<int, void *>> fDeltas;
+};
+thread_local UserCodeMutexDeltas gUserCodeMutexDeltas;
+} // namespace
+
+////////////////////////////////////////////////////////////////////////////////
+
 void TCling::SnapshotMutexState(ROOT::TVirtualRWMutex* mtx)
 {
+   ++gUserCodeMutexDeltas.fDepth;
    if (!fInitialMutex) {
       if (fInitialMutex.fRecurseCount) {
          Error("SnapshotMutexState", "fRecurseCount != 0 even though initial mutex state is unset!");
@@ -9851,6 +9867,13 @@ void TCling::SnapshotMutexState(ROOT::TVirtualRWMutex* mtx)
 
 void TCling::ForgetMutexState()
 {
+   // re-lock if user code run by this frame threw
+   auto &ucd = gUserCodeMutexDeltas;
+   if (!ucd.fDeltas.empty() && ucd.fDeltas.back().first == ucd.fDepth)
+      ApplyToInterpreterMutex(ucd.fDeltas.back().second);
+   if (ucd.fDepth > 0)
+      --ucd.fDepth;
+
    if (!fInitialMutex)
       return;
    if (fInitialMutex.fRecurseCount == 0) {
@@ -9867,6 +9890,10 @@ void TCling::ForgetMutexState()
 
 void TCling::ApplyToInterpreterMutex(void *delta)
 {
+   auto &deltas = gUserCodeMutexDeltas.fDeltas;
+   if (delta && !deltas.empty() && deltas.back().second == delta)
+      deltas.pop_back();
+
    if (gInterpreterMutex) {
       if (delta) {
          auto typedDelta = static_cast<MutexStateAndRecurseCountDelta *>(delta);
@@ -9902,6 +9929,7 @@ void *TCling::RewindInterpreterMutex()
       std::unique_ptr<MutexStateAndRecurseCountDelta> uniqueP(new MutexStateAndRecurseCountDelta());
       std::swap(uniqueP->fInitialState, fInitialMutex);
       uniqueP->fDelta = gCoreMutex->Rewind(*uniqueP->fInitialState.fState);
+      gUserCodeMutexDeltas.fDeltas.emplace_back(gUserCodeMutexDeltas.fDepth, uniqueP.get());
       return uniqueP.release();
    }
    R__ASSERT(fInitialMutex.fRecurseCount == 0);
