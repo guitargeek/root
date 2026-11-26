@@ -9,6 +9,7 @@ using namespace cppjit;
 #include "CPPScope.h"
 #include "CustomPyTypes.h"
 #include "Dispatcher.h"
+#include "Mutex.h"
 #include "ProxyWrappers.h"
 #include "PyStrings.h"
 #include "TemplateProxy.h"
@@ -331,45 +332,78 @@ static bool IsPlainIdentifier(const std::string& name) {
   return true;
 }
 
-// Returns weak references to the proxies of the namespaces that the namespace
+static Mutex gUsingMutex; // guards CPPScope::fImp.fUsing
+
+// Weak references to the proxies of the namespaces that the namespace
 // \c pyclass pulls in with "using namespace", refreshing the list as needed.
-static const std::vector<PyObject*>& GetUsingScopes(PyObject* pyclass) {
+// Holds references of its own, as another thread may refresh the list.
+class UsingScopes {
+public:
+  explicit UsingScopes(PyObject* pyclass);
+  UsingScopes(const UsingScopes&) = delete;
+  UsingScopes& operator=(const UsingScopes&) = delete;
+  ~UsingScopes() {
+    for (auto pyref : fRefs)
+      Py_DECREF(pyref);
+  }
+
+  bool empty() const { return fRefs.empty(); }
+  std::vector<PyObject*>::const_iterator begin() const { return fRefs.begin(); }
+  std::vector<PyObject*>::const_iterator end() const { return fRefs.end(); }
+
+private:
+  std::vector<PyObject*> fRefs;
+};
+
+UsingScopes::UsingScopes(PyObject* pyclass) {
   CPPScope* klass = (CPPScope*)pyclass;
   const std::vector<interop::TCppScope_t>& uv =
       interop::GetUsingNamespaces(klass->fCppType);
-  if (!klass->fImp.fUsing || uv.size() != klass->fImp.fUsing->size()) {
-    if (klass->fImp.fUsing) {
-      for (auto pyref : *klass->fImp.fUsing)
-        Py_DECREF(pyref);
-      klass->fImp.fUsing->clear();
-    } else
-      klass->fImp.fUsing = new std::vector<PyObject*>;
-
-    // reload and reset weak refs
-    for (auto uid : uv) {
-      std::string uname = interop::GetScopedFinalName(uid);
-      PyObject* pyuscope = CreateScopeProxy(uname);
-      if (pyuscope) {
-        klass->fImp.fUsing->push_back(PyWeakref_NewRef(pyuscope, nullptr));
-        // the namespace may not otherwise be held, so tie the lifetimes
-        PyObject* llname =
-            PyUnicode_FromString(("__lifeline_" + uname).c_str());
-        PyType_Type.tp_setattro(pyclass, llname, pyuscope);
-        Py_DECREF(llname);
-        Py_DECREF(pyuscope);
-      } else {
-        PyErr_Clear();
-      }
+  {
+    std::lock_guard<Mutex> lock(gUsingMutex);
+    if (klass->fImp.fUsing && uv.size() == klass->fImp.fUsing->size()) {
+      fRefs = *klass->fImp.fUsing;
+      for (auto pyref : fRefs)
+        Py_INCREF(pyref);
+      return;
     }
   }
-  return *klass->fImp.fUsing;
+
+  // reload and reset weak refs
+  for (auto uid : uv) {
+    std::string uname = interop::GetScopedFinalName(uid);
+    PyObject* pyuscope = CreateScopeProxy(uname);
+    if (pyuscope) {
+      fRefs.push_back(PyWeakref_NewRef(pyuscope, nullptr));
+      // the namespace may not otherwise be held, so tie the lifetimes
+      PyObject* llname = PyUnicode_FromString(("__lifeline_" + uname).c_str());
+      PyType_Type.tp_setattro(pyclass, llname, pyuscope);
+      Py_DECREF(llname);
+      Py_DECREF(pyuscope);
+    } else {
+      PyErr_Clear();
+    }
+  }
+
+  std::vector<PyObject*> old;
+  {
+    std::lock_guard<Mutex> lock(gUsingMutex);
+    if (!klass->fImp.fUsing)
+      klass->fImp.fUsing = new std::vector<PyObject*>;
+    old.swap(*klass->fImp.fUsing);
+    *klass->fImp.fUsing = fRefs;
+    for (auto pyref : fRefs)
+      Py_INCREF(pyref);
+  }
+  for (auto pyref : old)
+    Py_DECREF(pyref);
 }
 
 // Checks whether \c pyname is set as a Python attribute on any namespace that
 // \c pyclass pulls in with "using namespace", directly or transitively.
 static bool HasPythonAttrInUsing(PyObject* pyclass, PyObject* pyname,
                                  std::set<PyObject*>& visited) {
-  for (auto pyref : GetUsingScopes(pyclass)) {
+  for (auto pyref : UsingScopes(pyclass)) {
     PyObject* pyuscope = cpyrt_GetWeakRef(pyref);
     if (!pyuscope)
       continue;
@@ -546,7 +580,7 @@ static PyObject* meta_getattro(PyObject* pyclass, PyObject* pyname) {
   }
 
   if (!attr && (klass->fFlags & CPPScope::kIsNamespace)) {
-    const std::vector<PyObject*>& using_scopes = GetUsingScopes(pyclass);
+    UsingScopes using_scopes(pyclass);
 
     // Searching the using namespaces repeats the full attribute lookup in each
     // of them, which is expensive for names that don't exist. Anything C++ it

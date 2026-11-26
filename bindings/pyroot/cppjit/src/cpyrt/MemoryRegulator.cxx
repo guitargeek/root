@@ -5,6 +5,7 @@
 using namespace cppjit;
 #include "CPPInstance.h"
 #include "MemoryRegulator.h"
+#include "Mutex.h"
 #include "ProxyWrappers.h"
 
 // Standard
@@ -85,6 +86,9 @@ cpyrt::MemoryRegulator::MemoryRegulator() {
   static Initcpyrt_NoneType_t initcpyrt_NoneType;
 }
 
+// guards the fCppObjects tables of all classes
+static cpyrt::Mutex gCppObjectsMutex;
+
 //- public members -----------------------------------------------------------
 bool cpyrt::MemoryRegulator::RecursiveRemove(interop::TCppObject_t cppobj,
                                              interop::TCppScope_t klass) {
@@ -104,17 +108,19 @@ bool cpyrt::MemoryRegulator::RecursiveRemove(interop::TCppObject_t cppobj,
     return false;
   }
 
-  // see whether we're tracking this object
-  CppToPyMap_t::iterator ppo = cppobjs->find(cppobj);
+  // see whether we're tracking this object, and if so, erase it from tracking
+  CPPInstance* pyobj = nullptr;
+  {
+    std::lock_guard<Mutex> lock(gCppObjectsMutex);
+    CppToPyMap_t::iterator ppo = cppobjs->find(cppobj);
+    if (ppo != cppobjs->end()) {
+      pyobj = (CPPInstance*)ppo->second;
+      pyobj->fFlags &= ~CPPInstance::kIsRegulated;
+      cppobjs->erase(ppo);
+    }
+  }
 
-  if (ppo != cppobjs->end()) {
-    // get the tracked object
-    CPPInstance* pyobj = (CPPInstance*)ppo->second;
-
-    // erase the object from tracking
-    pyobj->fFlags &= ~CPPInstance::kIsRegulated;
-    cppobjs->erase(ppo);
-
+  if (pyobj) {
     // nullify the object
     if (!cpyrt_NoneType.tp_traverse) {
       // take a reference as we're copying its function pointers
@@ -179,6 +185,7 @@ bool cpyrt::MemoryRegulator::RegisterPyObject(CPPInstance* pyobj,
 
   // if an address was already associated with a different object, then stop
   // following the old and force insert the new proxy for following
+  std::lock_guard<Mutex> lock(gCppObjectsMutex);
   const auto& res = cppobjs->insert(std::make_pair(cppobj, (PyObject*)pyobj));
   if (!res.second) {
     ((CPPInstance*)res.first->second)->fFlags &= ~CPPInstance::kIsRegulated;
@@ -213,6 +220,7 @@ bool cpyrt::MemoryRegulator::UnregisterPyObject(CPPInstance* pyobj,
     return false;
 
   // erase if tracked
+  std::lock_guard<Mutex> lock(gCppObjectsMutex);
   if (cppobjs->erase(cppobj)) {
     pyobj->fFlags &= ~CPPInstance::kIsRegulated;
     return true;
@@ -233,6 +241,7 @@ PyObject* cpyrt::MemoryRegulator::RetrievePyObject(interop::TCppObject_t cppobj,
   if (!cppobjs)
     return nullptr;
 
+  std::lock_guard<Mutex> lock(gCppObjectsMutex);
   CppToPyMap_t::iterator ppo = cppobjs->find(cppobj);
   if (ppo != cppobjs->end()) {
     Py_INCREF(ppo->second);
