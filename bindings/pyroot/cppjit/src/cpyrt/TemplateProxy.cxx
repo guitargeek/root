@@ -347,17 +347,24 @@ PyObject* TemplateProxy::Instantiate(const std::string& fname,
       // grow the overload set with duplicates and force the whole set to be
       // ranked anew on every call.
       bool known = false;
-      for (PyCallable* pc : ((CPPOverload*)pyol)->fMethodInfo->fMethods) {
-        auto* existing = dynamic_cast<CPPMethod*>(pc);
-        if (existing && existing->GetMethod() == cppmeth) {
-          known = true;
-          break;
+      {
+        // check and adopt in one go, as other threads may instantiate it, too
+        CPPOverload::MethodInfo_t* info = ((CPPOverload*)pyol)->fMethodInfo;
+        std::lock_guard<Mutex> lock(info->fMutex);
+        for (PyCallable* pc : info->fMethods) {
+          auto* existing = dynamic_cast<CPPMethod*>(pc);
+          if (existing && existing->GetMethod() == cppmeth) {
+            known = true;
+            break;
+          }
+        }
+        if (!known) { // takes ownership
+          info->fMethods.push_back(meth);
+          info->fFlags &= ~CallContext::kIsSorted;
         }
       }
       if (known)
         delete meth;
-      else
-        ((CPPOverload*)pyol)->AdoptMethod(meth); // takes ownership
     }
 
     // Case 5: must be a template proxy, meaning that current template name is
@@ -520,18 +527,25 @@ static inline void UpdateDispatchMap(TemplateProxy* pytmpl, bool use_targs,
   // Memoize a method in the dispatch map after successful call; replace old if
   // need be (may be with the same CPPOverload, just with more methods).
   bool bInserted = false;
-  auto& v = pytmpl->fTI->fDispatchMap[use_targs ? targs2str(pytmpl) : ""];
+  std::string key = use_targs ? targs2str(pytmpl) : "";
+  std::vector<CPPOverload*> replaced;
 
   Py_INCREF(pymeth);
-  for (auto& p : v) {
-    if (p.first == sighash) {
-      Py_DECREF(p.second);
-      p.second = pymeth;
-      bInserted = true;
+  {
+    std::lock_guard<Mutex> lock(pytmpl->fTI->fDispatchMutex);
+    auto& v = pytmpl->fTI->fDispatchMap[key];
+    for (auto& p : v) {
+      if (p.first == sighash) {
+        replaced.push_back(p.second);
+        p.second = pymeth;
+        bInserted = true;
+      }
     }
+    if (!bInserted)
+      v.push_back(std::make_pair(sighash, pymeth));
   }
-  if (!bInserted)
-    v.push_back(std::make_pair(sighash, pymeth));
+  for (auto* old : replaced)
+    Py_DECREF(old);
 }
 
 static inline PyObject*
@@ -633,11 +647,16 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
   CPPOverload* ol = nullptr;
   if (!pytmpl->fTemplateArgs) {
     // look for known signatures ...
-    auto& v = pytmpl->fTI->fDispatchMap[""];
-    for (const auto& p : v) {
-      if (p.first == sighash) {
-        ol = p.second;
-        break;
+    {
+      std::lock_guard<Mutex> lock(pytmpl->fTI->fDispatchMutex);
+      auto& v = pytmpl->fTI->fDispatchMap[""];
+      for (const auto& p : v) {
+        if (p.first == sighash) {
+          ol = p.second;
+          // another thread may replace it in the map during the call
+          Py_INCREF(ol);
+          break;
+        }
       }
     }
 
@@ -651,6 +670,7 @@ static PyObject* tpp_vectorcall(TemplateProxy* pytmpl, PyObject* const* args,
         Py_DECREF(pymeth);
         pymeth = nullptr;
       }
+      Py_DECREF(ol);
       if (result)
         return result;
     }
