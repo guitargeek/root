@@ -63,9 +63,10 @@ inline bool cpyrt::CPPMethod::VerifyArgCount_(Py_ssize_t actual) {
   Py_ssize_t maxargs = (Py_ssize_t)fConverters.size();
 
   if (maxargs != actual) {
-    if (actual < (Py_ssize_t)fArgsRequired) {
+    int required = fArgsRequired;
+    if (actual < (Py_ssize_t)required) {
       SetPyError_(PyUnicode_FromFormat(
-          "takes at least %d arguments (%zd given)", fArgsRequired, actual));
+          "takes at least %d arguments (%zd given)", required, actual));
       return false;
     } else if (maxargs < actual) {
       SetPyError_(PyUnicode_FromFormat(
@@ -195,10 +196,10 @@ inline PyObject* cpyrt::CPPMethod::ExecuteFast(void* self, ptrdiff_t offset,
 }
 
 //----------------------------------------------------------------------------
-bool cpyrt::CPPMethod::InitConverters_() {
+bool cpyrt::CPPMethod::InitConverters_(std::vector<Converter*>& converters) {
   // build buffers for argument dispatching
   const size_t nArgs = interop::GetMethodNumArgs(fMethod);
-  fConverters.resize(nArgs);
+  converters.resize(nArgs);
 
   // setup the dispatch cache
   for (int iarg = 0; iarg < (int)nArgs; ++iarg) {
@@ -210,7 +211,7 @@ bool cpyrt::CPPMethod::InitConverters_() {
       return false;
     }
 
-    fConverters[iarg] = conv;
+    converters[iarg] = conv;
   }
 
   return true;
@@ -756,17 +757,34 @@ bool cpyrt::CPPMethod::Initialize(CallContext* ctxt) {
   if (fArgsRequired != -1)
     return true;
 
-  if (!InitConverters_())
-    return false;
+  // set up without holding the lock, as this may call into Python, and keep
+  // the result only if no other thread was faster
+  std::vector<Converter*> converters;
+  Executor* executor = nullptr;
+  bool ok = InitConverters_(converters) && InitExecutor_(executor, ctxt);
 
-  if (!InitExecutor_(fExecutor, ctxt))
-    return false;
+  if (ok) {
+    // minimum number of arguments when calling
+    int argsRequired =
+        (int)((bool)fMethod == true ? interop::GetMethodReqArgs(fMethod) : 0);
 
-  // minimum number of arguments when calling
-  fArgsRequired =
-      (int)((bool)fMethod == true ? interop::GetMethodReqArgs(fMethod) : 0);
+    std::lock_guard<Mutex> lock(fInitMutex);
+    if (fArgsRequired == -1) {
+      fConverters.swap(converters);
+      std::swap(fExecutor, executor);
+      fArgsRequired = argsRequired;
+    }
+  }
 
-  return true;
+  // clean up what is not used
+  if (executor && executor->HasState())
+    delete executor;
+  for (auto p : converters) {
+    if (p && p->HasState())
+      delete p;
+  }
+
+  return ok;
 }
 
 //----------------------------------------------------------------------------

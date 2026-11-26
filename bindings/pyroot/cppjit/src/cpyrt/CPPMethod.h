@@ -2,9 +2,11 @@
 #define CPYRT_CPPMETHOD_H
 
 // Bindings
+#include "Mutex.h"
 #include "PyCallable.h"
 
 // Standard
+#include <atomic>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -109,7 +111,7 @@ private:
 
   PyObject* ExecuteFast(void*, ptrdiff_t, CallContext*);
 
-  bool InitConverters_();
+  bool InitConverters_(std::vector<Converter*>& converters);
 
   void SetPyError_(PyObject* msg);
 
@@ -126,8 +128,12 @@ private:
   std::unordered_map<std::string, int>* fArgIndices;
 
 protected:
-  // cached value that doubles as initialized flag (uninitialized if -1)
-  int fArgsRequired;
+  // cached value that doubles as initialized flag (uninitialized if -1);
+  // atomic, as other threads may use the converters and executor once it is set
+  std::atomic<int> fArgsRequired;
+
+private:
+  Mutex fInitMutex; // guards setting up the converters and executor
 };
 
 } // namespace cppjit::cpyrt
