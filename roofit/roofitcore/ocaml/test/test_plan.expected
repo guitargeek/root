@@ -1,0 +1,225 @@
+> "x[-10,10]"
+  0 real x[-10,10]
+    result x
+reduced: x
+
+> "x[5]"
+  0 real x[5]
+    result x
+reduced: x
+
+> "x[1,0,10]"
+  0 real x[1,0,10]
+    result x
+reduced: x
+
+> "x[1,2,3,4]"
+error: x takes 1 to 3 numbers, 4 found
+
+> "c[A,B=2,C]"
+  0 category c[A,B=2,C]
+    result c
+reduced: c
+
+> "x[]"
+  0 category x[]
+    result x
+reduced: x
+
+> "Gaussian::g(x[-10,10],m[0],s[3])"
+  0 real x[-10,10]
+  1 real m[0]
+  2 real s[3]
+  3 create Gaussian::g(x, m, s)
+    result <3>
+reduced: g
+
+> "Gaussian::g( x[-10, 10] ,\n m[0], s[3] )"
+  0 real x[-10,10]
+  1 real m[0]
+  2 real s[3]
+  3 create Gaussian::g(x, m, s)
+    result <3>
+reduced: g
+
+> "Gaussian(x[-10,10],m[0],s[1])"
+  0 fresh-name
+  1 real x[-10,10]
+  2 real m[0]
+  3 real s[1]
+  4 create Gaussian::<0>(x, m, s)
+    result <4>
+reduced: gobj0
+
+> "Gaussian(x,Polynomial(y,{a0[1],a1[2]}),s[1])"
+  0 fresh-name
+  1 real a0[1]
+  2 real a1[2]
+  3 create Polynomial::<0>_2(y, {a0,a1}) in <0>_2
+  4 real s[1]
+  5 create Gaussian::<0>(x, <3>, s)
+    result <5>
+reduced: gobj0
+
+> "A::b::c(x)"
+  0 create A::b(x)
+    result <0>
+reduced: b
+printed differently: A::b(x)
+
+> "SUM:sum(a[0.5,0,1]*Gauss,Gauss)"
+  0 fresh-name
+  1 real a[0.5,0,1]
+  2 create SUM::sum(a*Gauss, Gauss)
+    result <2>
+reduced: sum
+
+> "SUM::s(Gaussian:g(x,m,s),h)"
+  0 create Gaussian::g(x, m, s) in s_1
+  1 create SUM::s(<0>, h)
+    result <1>
+reduced: s
+
+> "Foo::f()"
+  0 create Foo::f()
+    result <0>
+reduced: f
+
+> "SUM::model(f[0.5,0,1]*Gaussian::g1(x[-10,10],m1[0],s1[1]),Gaussian::g2(x,m2[2],s2[2]))"
+  0 real f[0.5,0,1]
+  1 real x[-10,10]
+  2 real m1[0]
+  3 real s1[1]
+  4 create Gaussian::g1(x, m1, s1) in model_1
+  5 real m2[2]
+  6 real s2[2]
+  7 create Gaussian::g2(x, m2, s2) in model_2
+  8 create SUM::model(f*<4>, <7>)
+    result <8>
+reduced: model
+
+> "SUM::s(f[0.5]*Gaussian(x,m,s),Exponential(x,c[-1]))"
+  0 real f[0.5]
+  1 create Gaussian::s_1(x, m, s) in s_1
+  2 real c[-1]
+  3 create Exponential::s_2(x, c) in s_2
+  4 create SUM::s(f*<1>, <3>)
+    result <4>
+reduced: s
+
+> "SUM::s({Gaussian(x,m,s),Gaussian(x,m2,s)})"
+  0 create Gaussian::s_11(x, m, s) in s_11
+  1 create Gaussian::s_12(x, m2, s) in s_12
+  2 create SUM::s({<0>,<1>})
+    result <2>
+reduced: s
+
+> "PROD::p(Gaussian::g(x,m,s)|y,Exponential(y,c))"
+  0 create Gaussian::g(x, m, s) in p_1
+  1 create Exponential::p_2(y, c) in p_2
+  2 create PROD::p(<0>|y, <1>)
+    result <2>
+reduced: p
+
+> "SIMUL::sim(c[A,B],A=Gaussian(x,m,s),B=Exponential(x,c2[-1]))"
+  0 category c[A,B]
+  1 create Gaussian::sim_2(x, m, s) in sim_2
+  2 real c2[-1]
+  3 create Exponential::sim_3(x, c2) in sim_3
+  4 create SIMUL::sim(c, A=<1>, B=<3>)
+    result <4>
+reduced: sim
+
+> "expr::f('x*y',x,y)"
+  0 create expr::f('x*y', x, y)
+    result <0>
+reduced: f
+
+> "EXPR::e(\"x*(y+z)\",x,y,z)"
+  0 create EXPR::e("x*(y+z)", x, y, z)
+    result <0>
+reduced: e
+
+> "int::I(f,x)"
+  0 create int::I(f, x)
+    result <0>
+reduced: I
+
+> "{x[0,1],y[0,1],z}"
+  0 real x[0,1]
+  1 real y[0,1]
+    result {x,y,z}
+reduced: {x,y,z}
+
+> "{}"
+    result {}
+reduced: {}
+
+> "A=Gaussian::g(x,m,s)"
+  0 create Gaussian::g(x, m, s)
+    result A=<0>
+reduced: A=g
+
+> ""
+    result 
+reduced: 
+
+> "$Alias(Gaussian,G)"
+  0 alias G -> Gaussian
+    result $Alias(Gaussian,G)
+reduced: $Alias(Gaussian,G)
+
+> "G::g(x,m,s)"
+  0 create G::g(x, m, s)
+    result <0>
+reduced: g
+
+> "SIMCLONE::sc(model,$SplitParam(m,c))"
+  0 create SIMCLONE::sc(model, $SplitParam(m,c))
+    result <0>
+reduced: sc
+
+> "Gaussian::g[x,m,s]"
+error: Class::Instance must be followed by (...) in Gaussian::g[x,m,s]
+
+> "$Meta[x]"
+error: $MetaClass must be followed by (...) in $Meta[x]
+
+> "Gaussian::g(x,m,s"
+error: missing ')' in Gaussian::g(x,m,s
+
+> "Gaussian::g(x,m,s))"
+error: unexpected ')' in Gaussian::g(x,m,s))
+
+> "x[0,1)"
+error: ')' where ']' was expected in x[0,1)
+
+> "Foo::f(a)b"
+error: unexpected characters after ')' in Foo::f(a)b
+
+> "expr::f('x*y,x,y)"
+error: unterminated string literal in expr::f('x*y,x,y)
+
+> "$Alias(a)"
+error: $Alias() takes exactly two arguments, 1 found
+
+> "{a,b}*c"
+error: unexpected characters after the list {a,b}*c
+
+> "x[1,2]*"
+error: '=', '|' and '*' need something on both sides in x[1,2]*
+
+> "*x"
+error: '=', '|' and '*' need something on both sides in *x
+
+> "a**b"
+error: '=', '|' and '*' need something on both sides in a**b
+
+> "expr::f('x*y',x[0,1],y[2]*)"
+error: '=', '|' and '*' need something on both sides in y[2]*
+
+> "(x)"
+error: missing name before '(' in (x)
+
+  0 create Gaussian::outer_21(x, m, s) in outer_21
+    result {<0>,y}

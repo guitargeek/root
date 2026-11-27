@@ -58,6 +58,12 @@ It interprets all expressions for RooWorkspace::factory(const char*).
 #include "TROOT.h"
 #include "RooFitImplHelpers.h"
 
+#ifdef R__ROOFIT_OCAML
+#include "roofit_factory_capi.h"
+#endif
+
+#include <cstdlib>
+#include <memory>
 
 using namespace RooFit;
 using std::string, std::map, std::list, std::pair, std::endl, std::vector;
@@ -738,8 +744,60 @@ RooProduct* RooFactoryWSTool::prodfunc(const char *objName, const char* pdfList)
   return static_cast<RooProduct*>(createArg("RooProduct",objName,Form("{%s}",pdfList))) ;
 }
 
+namespace {
 
+// The name of an object that the factory names automatically outside of any
+// other object: the first gobj<N> that is not in the workspace yet.
+std::string freshObjectName(RooWorkspace &ws)
+{
+   static Int_t globCounter = 0;
+   while (true) {
+      std::string name = "gobj" + std::to_string(globCounter++);
+      if (!ws.arg(name)) {
+         return name;
+      }
+   }
+}
 
+std::string joinWithCommas(const std::vector<std::string> &strings)
+{
+   std::string out;
+   for (std::size_t i = 0; i < strings.size(); ++i) {
+      out += (i == 0 ? "" : ",") + strings[i];
+   }
+   return out;
+}
+
+#ifdef R__ROOFIT_OCAML
+
+// The OCaml parser replaces the C++ one, unless ROOFIT_FACTORY_BACKEND=cpp.
+bool useOCamlParser()
+{
+   static const bool use = [] {
+      const char *backend = std::getenv("ROOFIT_FACTORY_BACKEND");
+      return !backend || std::string{backend} != "cpp";
+   }();
+   return use;
+}
+
+struct PlanDeleter {
+   void operator()(roofit_factory_plan *plan) const { roofit_factory_plan_free(plan); }
+};
+using Plan = std::unique_ptr<roofit_factory_plan, PlanDeleter>;
+
+std::string render(const roofit_factory_template &t, const std::vector<std::string> &results)
+{
+   std::string out;
+   for (std::size_t i = 0; i < t.n_fragments; ++i) {
+      const roofit_factory_fragment &fragment = t.fragments[i];
+      out += fragment.text ? fragment.text : results[fragment.ref];
+   }
+   return out;
+}
+
+#endif
+
+} // namespace
 
 
 ////////////////////////////////////////////////////////////////////////////////
@@ -833,6 +891,41 @@ RooAbsArg* RooFactoryWSTool::process(const char* expr)
 
 //   std::cout << "RooFactoryWSTool::process() " << expr << std::endl ;
 
+  // Process the expression in a workspace transaction, which is only committed
+  // if there were no errors
+  auto inTransaction = [this](auto processExpr) -> RooAbsArg * {
+     clearError();
+     ws().startTransaction();
+     string out;
+     try {
+        out = processExpr();
+     } catch (const string &error) {
+        coutE(ObjectHandling) << "RooFactoryWSTool::processExpression() ERROR in parsing: " << error << std::endl;
+        logError();
+     }
+     if (errorCount() > 0) {
+        coutE(ObjectHandling)
+           << "RooFactoryWSTool::processExpression() ERRORS detected, transaction to workspace aborted, no objects committed"
+           << std::endl;
+        ws().cancelTransaction();
+     } else {
+        ws().commitTransaction();
+     }
+     return !out.empty() ? ws().arg(out) : nullptr;
+  };
+
+#ifdef R__ROOFIT_OCAML
+  if (useOCamlParser()) {
+     // The whole expression is parsed before anything is created
+     Plan plan{roofit_factory_lower(expr, nullptr, true)};
+     if (plan->error) {
+        coutE(ObjectHandling) << "RooFactoryWSTool::process() ERROR: " << plan->error << std::endl;
+        return nullptr;
+     }
+     return inTransaction([&] { return executePlan(*plan); });
+  }
+#endif
+
   // First perform basic syntax check
   if (checkSyntax(expr)) {
     return nullptr ;
@@ -852,29 +945,7 @@ RooAbsArg* RooFactoryWSTool::process(const char* expr)
   }
   *buftmp=0 ;
 
-
-  // Clear error count and start a transaction in the workspace
-  clearError() ;
-  ws().startTransaction() ;
-
-  // Process buffer
-  string out ;
-  try {
-    out = processExpression(buf.data()) ;
-  } catch (const string &error) {
-    coutE(ObjectHandling) << "RooFactoryWSTool::processExpression() ERROR in parsing: " << error << std::endl ;
-    logError() ;
-  }
-
-  // If there were no errors commit the transaction, cancel it otherwise
-  if (errorCount()>0) {
-    coutE(ObjectHandling) << "RooFactoryWSTool::processExpression() ERRORS detected, transaction to workspace aborted, no objects committed" << std::endl ;
-    ws().cancelTransaction() ;
-  } else {
-    ws().commitTransaction() ;
-  }
-
-  return !out.empty() ? ws().arg(out) : nullptr ;
+  return inTransaction([&] { return processExpression(buf.data()); });
 }
 
 
@@ -891,6 +962,18 @@ RooAbsArg* RooFactoryWSTool::process(const char* expr)
 
 std::string RooFactoryWSTool::processExpression(const char* token)
 {
+#ifdef R__ROOFIT_OCAML
+  if (useOCamlParser()) {
+     // Objects without a name are named after the call around them, as below
+     const char *prefix = _autoNamePrefix.empty() ? nullptr : _autoNamePrefix.top().c_str();
+     Plan plan{roofit_factory_lower(token, prefix, false)};
+     if (plan->error) {
+        throw string(plan->error);
+     }
+     return executePlan(*plan);
+  }
+#endif
+
   // Delegate handling to list processor if token starts with {, otherwise
   // call single expression processor
   if (string(token).find("$Alias(")==0) {
@@ -1087,15 +1170,7 @@ std::string RooFactoryWSTool::processSingleExpression(const char* arg)
    autoname = (Form("%s::%s",func.c_str(),_autoNamePrefix.top().c_str())) ;
       } else {
    // Otherwise find a free global_%d name
-   static Int_t globCounter = 0 ;
-   while(true) {
-     autoname = Form("gobj%d",globCounter) ;
-     globCounter++ ;
-     if (!ws().arg(autoname)) {
-       break ;
-     }
-   }
-   autoname = Form("%s::%s",func.c_str(),autoname.c_str()) ;
+   autoname = Form("%s::%s",func.c_str(),freshObjectName(ws()).c_str()) ;
       }
       ret= processCreateArg(autoname,args) ;
     } else {
@@ -1292,6 +1367,16 @@ string RooFactoryWSTool::processCreateVar(string &func, vector<string> &args)
 
       return func;
    }
+   createRealVar(func, args);
+   return func;
+}
+
+
+////////////////////////////////////////////////////////////////////////////////
+/// Create a RooRealVar named `func` from one to three numbers, see processCreateVar().
+
+void RooFactoryWSTool::createRealVar(string &func, vector<string> &args)
+{
    std::unique_ptr<RooRealVar> tmp;
 
    if (args.size() == 1) {
@@ -1316,7 +1401,6 @@ string RooFactoryWSTool::processCreateVar(string &func, vector<string> &args)
          logError();
       }
    }
-   return func;
 }
 
 
@@ -1341,35 +1425,97 @@ string RooFactoryWSTool::processCreateArg(string& func, vector<string>& args)
   if (!className) className = "";
   if (!instName) instName = "" ;
 
-  // Concatenate list of args into comma separated string
-  char pargs[BUFFER_SIZE] ;
-  pargs[0] = 0 ;
+  // Process the arguments
   vector<string>::iterator iter = args.begin() ;
   vector<string> pargv ;
   Int_t iarg(0) ;
   while(iter!=args.end()) {
-    if (strlen(pargs)>0) strlcat(pargs,",",BUFFER_SIZE) ;
     _autoNamePrefix.push(Form("%s_%d",instName,iarg+1)) ;
     string tmp = processExpression(iter->c_str()) ;
     _autoNamePrefix.pop() ;
-    strlcat(pargs,tmp.c_str(),BUFFER_SIZE) ;
     pargv.push_back(tmp) ;
     ++iter ;
     iarg++ ;
   }
 
-  // Look up if func is a special
-  for (map<string,IFace*>::iterator ii=hooks().begin() ; ii!=hooks().end() ; ++ii) {
-  }
-  if (hooks().find(className) != hooks().end()) {
-    IFace* iface = hooks()[className] ;
-    return iface->create(*this, className,instName,pargv) ;
-  }
-
-  createArg(className,instName,pargs) ;
-
-  return string(instName) ;
+  return createObject(className, instName, pargv);
 }
+
+
+////////////////////////////////////////////////////////////////////////////////
+/// Create the object `className::instName(args)` from reduced arguments,
+/// with a special if `className` is one, or else with createArg(). Returns
+/// the name of what was created.
+
+std::string RooFactoryWSTool::createObject(const char *className, const char *instName, const std::vector<std::string> &args)
+{
+   auto special = hooks().find(className);
+   if (special != hooks().end()) {
+      return special->second->create(*this, className, instName, args);
+   }
+   createArg(className, instName, joinWithCommas(args).c_str());
+   return instName;
+}
+
+
+#ifdef R__ROOFIT_OCAML
+
+////////////////////////////////////////////////////////////////////////////////
+/// Run the steps of an expression that the OCaml parser planned. Returns the
+/// reduced expression.
+
+std::string RooFactoryWSTool::executePlan(const roofit_factory_plan &plan)
+{
+   // What each step created, for the templates of later steps
+   std::vector<std::string> results(plan.n_steps);
+
+   for (std::size_t i = 0; i < plan.n_steps; ++i) {
+      const roofit_factory_step &step = plan.steps[i];
+      std::vector<std::string> values(step.values, step.values + step.n_values);
+
+      switch (step.kind) {
+      case ROOFIT_FACTORY_FRESH_NAME: results[i] = freshObjectName(ws()); break;
+      case ROOFIT_FACTORY_ALIAS: _typeAliases[step.name] = step.class_name; break;
+      case ROOFIT_FACTORY_REAL_VAR: {
+         std::string name = step.name;
+         createRealVar(name, values);
+         results[i] = name;
+         break;
+      }
+      case ROOFIT_FACTORY_CATEGORY:
+         createCategory(step.name, joinWithCommas(values).c_str());
+         results[i] = step.name;
+         break;
+      case ROOFIT_FACTORY_CREATE: {
+         std::string instance = render(step.instance, results);
+         std::vector<std::string> args;
+         for (std::size_t j = 0; j < step.n_args; ++j) {
+            args.push_back(render(step.args[j], results));
+         }
+         // Specials that process expressions themselves name objects after
+         // the surroundings of the call
+         struct PopOnExit {
+            std::stack<std::string> *stack;
+            ~PopOnExit()
+            {
+               if (stack)
+                  stack->pop();
+            }
+         };
+         if (step.context) {
+            _autoNamePrefix.push(render(*step.context, results));
+         }
+         PopOnExit popOnExit{step.context ? &_autoNamePrefix : nullptr};
+         results[i] = createObject(step.class_name, instance.c_str(), args);
+         break;
+      }
+      }
+   }
+
+   return render(plan.result, results);
+}
+
+#endif
 
 
 

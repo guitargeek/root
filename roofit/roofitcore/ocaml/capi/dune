@@ -1,0 +1,11 @@
+; Builds roofit_factory_capi.exe.o: the OCaml code, the C stubs, and the OCaml
+; runtime in one object file for RooFitCore to link. The runtime is the
+; position-independent variant, as the object ends up in a shared library.
+(executable
+ (name roofit_factory_capi)
+ (modes object)
+ (libraries roofit_factory threads.posix)
+ (link_flags (-runtime-variant _pic))
+ (foreign_stubs
+  (language c)
+  (names roofit_factory_stubs)))

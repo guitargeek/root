@@ -468,6 +468,48 @@ ROOT_STANDARD_LIBRARY_PACKAGE(RooFitCore
 # vanishing second derivatives to Minuit2Minimizer.
 target_link_libraries(RooFitCore PRIVATE Minuit2)
 
+# The RooWorkspace factory parser from ocaml/: dune builds the OCaml code, its
+# C interface, and the OCaml runtime into one object file for RooFitCore.
+if(roofit_ocaml)
+  find_program(DUNE_EXECUTABLE dune REQUIRED)
+  set(ocaml_src ${CMAKE_CURRENT_SOURCE_DIR}/ocaml)
+  set(ocaml_build ${CMAKE_CURRENT_BINARY_DIR}/ocaml)
+  set(ocaml_object ${ocaml_build}/default/capi/roofit_factory_capi.exe.o)
+  set(ocaml_sources
+    dune-project
+    lib/dune
+    lib/syntax.ml
+    lib/plan.ml
+    capi/dune
+    capi/roofit_factory_capi.ml
+    capi/roofit_factory_capi.h
+    capi/roofit_factory_stubs.c
+  )
+  list(TRANSFORM ocaml_sources PREPEND ${ocaml_src}/)
+  add_custom_command(
+    OUTPUT ${ocaml_object}
+    COMMAND ${DUNE_EXECUTABLE} build --root . --build-dir ${ocaml_build} --profile release
+            ./capi/roofit_factory_capi.exe.o
+    WORKING_DIRECTORY ${ocaml_src}
+    DEPENDS ${ocaml_sources}
+    COMMENT "Building the OCaml factory parser with dune"
+  )
+  set_source_files_properties(${ocaml_object} PROPERTIES EXTERNAL_OBJECT TRUE GENERATED TRUE)
+  target_sources(RooFitCore PRIVATE ${ocaml_object})
+  target_include_directories(RooFitCore PRIVATE ${ocaml_src}/capi)
+  target_compile_definitions(RooFitCore PRIVATE R__ROOFIT_OCAML)
+  if(APPLE)
+    # Keep the symbols of the OCaml runtime private to RooFitCore
+    target_link_options(RooFitCore PRIVATE "LINKER:-unexported_symbol,_caml*")
+  endif()
+  if(testing)
+    # The OCaml unit tests (ocaml/test), without ROOT
+    add_test(NAME test-roofit-ocaml-factory
+             COMMAND ${DUNE_EXECUTABLE} test --root . --build-dir ${ocaml_build} --profile release
+             WORKING_DIRECTORY ${ocaml_src})
+  endif()
+endif()
+
 # The following definitions are PUBLIC so they can also be used in ROOT-internal tests
 
 if(NOT WIN32)

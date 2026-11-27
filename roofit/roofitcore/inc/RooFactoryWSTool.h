@@ -44,6 +44,10 @@ class RooAddition ;
 class RooProduct ;
 class RooRealSumPdf ;
 
+// What the OCaml factory parser makes of an expression (with -Droofit_ocaml=ON),
+// see roofit/roofitcore/ocaml/capi/roofit_factory_capi.h
+struct roofit_factory_plan;
+
 class RooFactoryWSTool : public TNamed, public RooPrintable {
 
 public:
@@ -176,6 +180,10 @@ protected:
   std::string processCreateVar(std::string& func, std::vector<std::string>& args) ;
   std::string processCreateArg(std::string& func, std::vector<std::string>& args) ;
   std::string processMetaArg(std::string& func, std::vector<std::string>& args) ;
+
+  void createRealVar(std::string &name, std::vector<std::string> &values);
+  std::string createObject(const char *className, const char *instName, const std::vector<std::string> &args);
+  std::string executePlan(const roofit_factory_plan &plan);
 
   TClass* resolveClassName(const char* className) ;
 

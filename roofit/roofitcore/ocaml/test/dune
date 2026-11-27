@@ -1,0 +1,22 @@
+; dune compares the output of test_plan.exe with test_plan.expected.
+(test
+ (name test_plan)
+ (libraries roofit_factory))
+
+; The C interface, called from several threads, from a C program linked with
+; the object file that RooFitCore links.
+(rule
+ (deps
+  capi_driver.c
+  ../capi/roofit_factory_capi.exe.o
+  ../capi/roofit_factory_capi.h)
+ (target capi_driver.exe)
+ (action
+  (run %{cc} -I ../capi capi_driver.c ../capi/roofit_factory_capi.exe.o -lpthread -lm -o %{target})))
+
+(rule
+ (with-stdout-to capi_driver.output (run ./capi_driver.exe)))
+
+(rule
+ (alias runtest)
+ (action (diff capi_driver.expected capi_driver.output)))
