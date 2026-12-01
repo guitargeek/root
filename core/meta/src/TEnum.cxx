@@ -198,18 +198,11 @@ TEnum *TEnum::GetEnum(const std::type_info &ti, ESearchAction sa)
 
 ////////////////////////////////////////////////////////////////////////////////
 /// Static function to retrieve enumerator from the ROOT's typesystem.
-/// The search is carried out in up to three passes:
+/// The search is carried out in up to two passes:
 /// 1. with the name as given, restricted to the enums already registered in
 ///    the typesystem lists (no autoloading, no interpreter lookup);
 /// 2. on a miss, with the name normalized to resolve typedefs and using
-///    declarations (see #15406); the normalization is computed with both
-///    autoloading and autoparsing suspended, so that it cannot load
-///    libraries or parse dictionary payloads as a side effect (see #18923),
-///    and the search then runs at the requested search level;
-/// 3. if the requested search level allows interpreter lookups
-///    (kInterpLookup), the normalization is repeated with autoparsing
-///    allowed - resolving names whose typedefs require parsing a header
-///    first - and the search is repeated if this yields a different name.
+///    declarations (see #15406), at the requested search level.
 /// In each pass there are two top level code paths: the enumerator is scoped
 /// or isn't. If it is not, a lookup in the list of global enums is performed.
 /// If it is, two lookups are carried out for its scope: one in the list of
@@ -365,40 +358,18 @@ TEnum *TEnum::GetEnum(const char *enumName, ESearchAction sa)
    // Pass 2: the enum is not already known under the name as given;
    // normalize the name to resolve typedefs and using declarations (see
    // #15406) and run the search at the requested level.
-   // The normalization may call into the interpreter; suspend both
-   // AutoLoading and AutoParsing to keep it free of those side effects (a
-   // dictionary payload parsed halfway through a dictionary registration
-   // can leave the interpreter in an inconsistent state, see #18923).
+   // Do not suspend AutoParsing here: with C++ modules, the interpreter
+   // then declines to load the module that declares a scope, and clang
+   // caches that miss, hiding the scope for the rest of the process.
    std::string normalizedName;
    {
       R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
       TInterpreter::SuspendAutoLoadingRAII autoloadOff(gInterpreter);
-      TInterpreter::SuspendAutoParsing autoParseRaii(gInterpreter, true);
       TClassEdit::GetNormalizedName(normalizedName, enumName);
    }
 
    const bool nameChanged = normalizedName != enumName;
-   if (nameChanged || sa != kNone) {
-      if (TEnum *en = runSearch(nameChanged ? normalizedName.c_str() : enumName, sa,
-                                /*skipListLookup=*/!nameChanged))
-         return en;
-   }
-
-   // Pass 3: the caller explicitly allows interpreter lookups that can imply
-   // parsing headers; repeat the normalization with autoparsing allowed (as
-   // before this restructuring), to also resolve names whose typedefs or
-   // using declarations only become visible by parsing a header, and search
-   // again if this yields a different name than the passes above.
-   if (sa & kInterpLookup) {
-      std::string reparsedName;
-      {
-         R__WRITE_LOCKGUARD(ROOT::gCoreMutex);
-         TInterpreter::SuspendAutoLoadingRAII autoloadOff(gInterpreter);
-         TClassEdit::GetNormalizedName(reparsedName, enumName);
-      }
-      if (reparsedName != normalizedName)
-         return runSearch(reparsedName.c_str(), sa, false);
-   }
-
-   return nullptr;
+   if (!nameChanged && sa == kNone)
+      return nullptr;
+   return runSearch(nameChanged ? normalizedName.c_str() : enumName, sa, /*skipListLookup=*/!nameChanged);
 }
