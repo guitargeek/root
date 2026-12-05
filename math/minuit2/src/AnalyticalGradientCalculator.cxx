@@ -58,7 +58,9 @@ FunctionGradient AnalyticalGradientCalculator::operator()(const MinimumParameter
 
 // G2 can be computed directly without Hessian or via the Hessian
 bool AnalyticalGradientCalculator::CanComputeG2() const {
-   return fGradFunc.HasG2() || fGradFunc.HasHessian();
+   // EXPERIMENT: do not claim G2 just because a Hessian exists. Serving G2 from
+   // the full Hessian diagonal costs n times more than a numerical G2.
+   return fGradFunc.HasG2();
 }
 
 bool AnalyticalGradientCalculator::CanComputeHessian() const {
@@ -161,3 +163,4 @@ bool AnalyticalGradientCalculator::G2(const MinimumParameters &par, MnAlgebraicV
 } // namespace Minuit2
 
 } // namespace ROOT
+
