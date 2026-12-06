@@ -6199,79 +6199,195 @@ TEST(RooFitHS3, CombinedComponentsMustNotShareObservables)
 }
 
 // A combined data set may have a column that no distribution models, e.g. an event number. RooAbsData::split() keeps
-// such a column in every sub-data set, so all components of the combined data set have it as axis, which HS3 doesn't
-// allow. If its variable is used by nothing else in the workspace, it is declared as a bookkeeping column in
-// misc.ROOT_internal.bookkeeping_columns, whether or not a likelihood lists the data set, and the document is read with
-// a warning. A column in a set of the ModelConfig is no bookkeeping column, and neither is a declared column that is a
-// variate of a distribution.
+// such a column in every sub-data set, but HS3 doesn't allow components to share an axis, and the column doesn't enter
+// the likelihood: it is not written, whether or not a likelihood lists the data set, and also if it is an observable of
+// the ModelConfig. Weights are kept. A sub-data set without other columns keeps it (e.g. of a key without a component),
+// so that its entries are kept, and a column whose variable another object of the workspace uses is kept as well.
 TEST(RooFitHS3, CombinedDataColumnWithoutDistribution)
 {
    RooRealVar xSR{"x_SR", "x_SR", 0.0, 10.0};
    RooRealVar xCR{"x_CR", "x_CR", 0.0, 10.0};
    RooRealVar eventNumber{"eventNumber", "eventNumber", 0.0, 1e6};
+   RooRealVar weight{"weight", "weight", 1.0};
    RooGaussian sr{"sr", "sr", xSR, 5.0, 1.0};
    RooGaussian cr{"cr", "cr", xCR, 4.0, 2.0};
-   RooCategory channel{"channel", "channel", {{"SR", 0}, {"CR", 1}}};
+   RooCategory channel{"channel", "channel", {{"SR", 0}, {"CR", 1}, {"VR", 2}}};
    RooSimultaneous simPdf{"simPdf", "simPdf", {{"SR", &sr}, {"CR", &cr}}, channel};
    RooDataSet obsData{"obsData", "obsData", {xSR, xCR, eventNumber, channel}};
+   RooDataSet weighted{"weighted", "weighted", {xSR, xCR, eventNumber, channel, weight}, RooFit::WeightVar(weight)};
+   RooDataSet withVR{"withVR", "withVR", {xSR, xCR, eventNumber, channel}};
    int event = 0;
    for (auto const &[label, value] :
-        std::vector<std::pair<const char *, double>>{{"SR", 5.5}, {"CR", 3.0}, {"CR", 6.0}}) {
+        std::vector<std::pair<const char *, double>>{{"SR", 5.5}, {"CR", 3.0}, {"CR", 6.0}, {"VR", 1.0}}) {
       channel.setLabel(label);
       xSR.setVal(value);
       xCR.setVal(value);
       eventNumber.setVal(event++);
-      obsData.add({xSR, xCR, eventNumber, channel});
+      withVR.add({xSR, xCR, eventNumber, channel});
+      if (std::string{label} != "VR") {
+         obsData.add({xSR, xCR, eventNumber, channel});
+         weighted.add({xSR, xCR, eventNumber, channel}, 1.0 + event);
+      }
    }
 
-   for (bool withLikelihood : {false, true}) {
-      SCOPED_TRACE(withLikelihood ? "with likelihood" : "without likelihood");
+   const char *variants[] = {"without likelihood", "with likelihood", "observable of the ModelConfig"};
+   for (int variant = 0; variant < 3; ++variant) {
+      SCOPED_TRACE(variants[variant]);
       RooWorkspace ws;
       ws.import(simPdf, RooFit::Silence());
       ws.import(obsData, RooFit::Silence());
-      if (withLikelihood) {
+      ws.import(weighted, RooFit::Silence());
+      if (variant > 0) {
          RooStats::ModelConfig mc{"ModelConfig", &ws};
          mc.SetPdf("simPdf");
-         mc.SetObservables(RooArgSet{xSR, xCR, channel});
+         mc.SetObservables(variant == 2 ? RooArgSet{xSR, xCR, eventNumber, channel} : RooArgSet{xSR, xCR, channel});
          ws.import(mc);
       }
       Doc doc{ws};
       EXPECT_THAT(doc.warnings(), Not(HasSubstr("is shared by")));
-      EXPECT_EQ(doc.json().find(R"("likelihoods")") != std::string::npos, withLikelihood);
-      EXPECT_TRUE(doc.has("data/obsData_SR/axes/eventNumber"));
-      EXPECT_TRUE(doc.has("data/obsData_CR/axes/eventNumber"));
-      EXPECT_EQ(doc.dump("misc/ROOT_internal/bookkeeping_columns"), R"({"obsData":["eventNumber"]})");
+      EXPECT_EQ(doc.json().find(R"("likelihoods")") != std::string::npos, variant > 0);
+      EXPECT_THAT(doc.json(), Not(HasSubstr("eventNumber")));
+      EXPECT_THAT(doc.json(), Not(HasSubstr("bookkeeping")));
+      EXPECT_EQ(doc.dump("data/obsData_CR/entries"), "[[3.0],[6.0]]");
+      EXPECT_EQ(doc.dump("data/weighted_CR/weights"), "[3.0,4.0]");
 
       Imported imported{doc};
-      EXPECT_THAT(imported.warnings,
-                  HasSubstr("the axis 'eventNumber' of the components of the combined data set 'obsData' is "
-                            "declared as a bookkeeping column"));
       auto *data = object<RooAbsData>(imported, "obsData");
       EXPECT_EQ(data->numEntries(), 3);
-      EXPECT_NE(data->get()->find("eventNumber"), nullptr);
+      EXPECT_EQ(data->get()->find("eventNumber"), nullptr);
       // Stable.
       EXPECT_EQ(Doc{imported}.json(), doc.json());
-
-      // Without the declaration, the document is not valid HS3.
-      expectImportThrowsWithError(replaced(doc, "bookkeeping_columns", "other_columns"),
-                                  "the variate 'eventNumber' is shared by the components");
    }
 
-   // A column in the observables of the ModelConfig is no bookkeeping column.
    {
+      SCOPED_TRACE("key without component");
+      RooWorkspace ws;
+      ws.import(simPdf, RooFit::Silence());
+      ws.import(withVR, RooFit::Silence());
+      Doc doc{ws};
+      EXPECT_FALSE(doc.has("data/withVR_SR/axes/eventNumber"));
+      EXPECT_TRUE(doc.has("data/withVR_VR/axes/eventNumber"));
+      Imported imported{doc};
+      EXPECT_EQ(object<RooAbsData>(imported, "withVR")->numEntries(), 4);
+      EXPECT_EQ(Doc{imported}.json(), doc.json());
+   }
+
+   {
+      SCOPED_TRACE("column used by another object");
+      RooRealVar ySR{"y_SR", "y_SR", 0.0, 10.0};
+      RooGaussian srY{"srY", "srY", ySR, 5.0, 1.0};
+      // Named so that "simPdf" is the RooSimultaneous that the data set is split with.
+      RooSimultaneous other{"ySim", "ySim", {{"SR", &srY}, {"CR", &cr}}, channel};
+      RooDataSet withY{"withY", "withY", {xSR, xCR, ySR, channel}};
+      for (const char *label : {"SR", "CR"}) {
+         channel.setLabel(label);
+         withY.add({xSR, xCR, ySR, channel});
+      }
+      RooWorkspace ws;
+      ws.import(simPdf, RooFit::Silence());
+      ws.import(other, RooFit::Silence(), RooFit::RecycleConflictNodes());
+      ws.import(withY, RooFit::Silence());
+      expectExportThrowsWithError(ws, "the variate 'y_SR' is shared by the components");
+   }
+}
+
+// A RooDataSet that links the data sets of its keys (RooFit::Link()) is written like one that holds their entries,
+// also with weights, and without a column that no component uses.
+TEST(RooFitHS3, CombinedDataFromLinkedDataSets)
+{
+   RooRealVar xSR{"x_SR", "x_SR", 0.0, 10.0};
+   RooRealVar xCR{"x_CR", "x_CR", 0.0, 10.0};
+   RooRealVar eventNumber{"eventNumber", "eventNumber", 0.0, 1e6};
+   RooRealVar weight{"weight", "weight", 1.0};
+   RooGaussian sr{"sr", "sr", xSR, 5.0, 1.0};
+   RooGaussian cr{"cr", "cr", xCR, 4.0, 2.0};
+   RooCategory channel{"channel", "channel", {{"SR", 0}, {"CR", 1}}};
+   RooSimultaneous simPdf{"simPdf", "simPdf", {{"SR", &sr}, {"CR", &cr}}, channel};
+
+   for (bool weighted : {false, true}) {
+      SCOPED_TRACE(weighted ? "weighted" : "unweighted");
+      RooCmdArg weightVar = weighted ? RooFit::WeightVar(weight) : RooCmdArg::none();
+      RooArgSet extra{eventNumber};
+      if (weighted) {
+         extra.add(weight);
+      }
+      RooDataSet dataSR{"dataSR", "dataSR", {xSR, extra}, weightVar};
+      RooDataSet dataCR{"dataCR", "dataCR", {xCR, extra}, weightVar};
+      for (int i = 0; i < 2; ++i) {
+         xSR.setVal(5.0 + i);
+         xCR.setVal(3.0 + i);
+         eventNumber.setVal(i);
+         dataSR.add({xSR, eventNumber}, weighted ? 2.0 + i : 1.0);
+         dataCR.add({xCR, eventNumber}, weighted ? 4.0 + i : 1.0);
+      }
+      RooDataSet obsData{"obsData",
+                         "obsData",
+                         {xSR, xCR, extra},
+                         RooFit::Index(channel),
+                         RooFit::Link({{"SR", &dataSR}, {"CR", &dataCR}}),
+                         weightVar};
       RooWorkspace ws;
       ws.import(simPdf, RooFit::Silence());
       ws.import(obsData, RooFit::Silence());
-      RooStats::ModelConfig mc{"ModelConfig", &ws};
-      mc.SetPdf("simPdf");
-      mc.SetObservables(RooArgSet{xSR, xCR, eventNumber, channel});
-      ws.import(mc);
-      const std::string errors =
-         captureMessages(RooFit::ERROR, RooFit::IO, [&] { EXPECT_THROW(toJSON(ws), std::runtime_error); });
-      EXPECT_THAT(errors, HasSubstr("the variate 'eventNumber' is shared by the components"));
+
+      Doc doc{ws};
+      EXPECT_THAT(doc.json(), Not(HasSubstr("eventNumber")));
+      EXPECT_EQ(doc.dump("data/obsData_SR/entries"), "[[5.0],[6.0]]");
+      EXPECT_EQ(doc.dump("data/obsData_CR/entries"), "[[3.0],[4.0]]");
+      if (weighted) {
+         EXPECT_EQ(doc.dump("data/obsData_SR/weights"), "[2.0,3.0]");
+         EXPECT_EQ(doc.dump("data/obsData_CR/weights"), "[4.0,5.0]");
+      }
+   }
+}
+
+// RooFit 6.42 wrote a column that no distribution uses in every component of a combined data set, also in a key
+// without distribution (as its only axis, or as point data with one entry), and declared it in
+// misc.ROOT_internal.bookkeeping_columns. Such a document is read with the column, with a warning. Without the
+// declaration, it is not valid HS3, and a declared column that is a variate of a distribution is no bookkeeping column.
+TEST(RooFitHS3, LegacyBookkeepingColumns)
+{
+   auto legacyDocument = [](std::string const &componentVR, std::string const &key) {
+      std::vector<std::string> data{
+         R"({"name": "obs_SR", "type": "unbinned", "axes": [)" + axes({"x_SR", "eventNumber"}, 0, 10) +
+            R"(], "entries": [[5.5, 0.0]]})",
+         R"({"name": "obs_CR", "type": "unbinned", "axes": [)" + axes({"x_CR", "eventNumber"}, 0, 10) +
+            R"(], "entries": [[3.0, 1.0], [6.0, 2.0]]})",
+         R"({"name": "obs", "type": "combined", "columns": ["channel"],
+             "components": [{"key": ["SR"], "dataset": "obs_SR"}, {"key": ["CR"], "dataset": "obs_CR"})" +
+            std::string{componentVR.empty() ? "" : R"(, {"key": ["VR"], "dataset": "obs_VR"})"} + "]}"};
+      if (!componentVR.empty()) {
+         data.push_back(componentVR);
+      }
+      return document("0.3", {join({defaultDomain({R"({"name": "channel", "categories": ["SR", "CR", "VR"]})",
+                                                   axes({"x_SR", "x_CR", "eventNumber"}, 0, 10)}),
+                                    section("data", data)}),
+                              R"("misc": {"ROOT_internal": {")" + key + R"(": {"obs": ["eventNumber"]}}})"});
+   };
+
+   struct Case {
+      const char *what;
+      std::string componentVR;
+      int numEntries;
+   };
+   for (Case const &c : std::vector<Case>{
+           {"channels with distributions", "", 3},
+           {"key without distribution", unbinnedData("obs_VR", "eventNumber", "[3.0], [4.0]"), 5},
+           {"point data",
+            R"({"name": "obs_VR", "type": "point", "value": 3.0, "axes": [)" + axes({"eventNumber"}, 0, 10) + "]}",
+            4}}) {
+      SCOPED_TRACE(c.what);
+      Imported imported{legacyDocument(c.componentVR, "bookkeeping_columns")};
+      EXPECT_THAT(imported.warnings, HasSubstr("the axis 'eventNumber' of the components of the combined data set "
+                                               "'obs' is declared as a bookkeeping column"));
+      auto *data = object<RooAbsData>(imported, "obs");
+      EXPECT_EQ(data->numEntries(), c.numEntries);
+      EXPECT_NE(data->get()->find("eventNumber"), nullptr);
    }
 
-   // A declared column that is a variate of a distribution is no bookkeeping column.
+   expectImportThrowsWithError(legacyDocument("", "other_columns"),
+                               "the variate 'eventNumber' is shared by the components");
+
    expectImportThrowsWithError(
       document("0.3",
                {distributions({R"({"name": "g", "type": "gaussian_dist", "x": "mass", "mean": 1.0, "sigma": 1.0})"}),

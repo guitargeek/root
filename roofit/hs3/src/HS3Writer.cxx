@@ -367,7 +367,6 @@ void writeRooFitInternal(JSONNode &root, RooFitInternal const &internal)
    writeInternal(root, "ModelConfigs", internal.modelConfigs);
    writeInternal(root, "histfactory_constraints", internal.channelConstraints);
    writeInternal(root, "auxiliary_channels", internal.auxiliaryChannels);
-   writeInternal(root, "bookkeeping_columns", internal.bookkeepingColumns);
    if (!internal.stepWidths.empty()) {
       JSONNode &stepWidths = root.get("misc", "minimization")["parameter_stepwidths"].set_seq();
       for (auto const &stepWidth : internal.stepWidths) {

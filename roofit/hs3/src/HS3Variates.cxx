@@ -363,24 +363,6 @@ std::set<std::string> variatesOf(HS3Document const &doc, std::string const &dist
    return variates;
 }
 
-std::map<std::string, std::set<std::string>> sharedAxes(HS3Document const &doc)
-{
-   std::map<std::string, std::set<std::string>> out;
-   for (Data const &data : doc.data) {
-      if (auto const *combined = std::get_if<CombinedData>(&data.body)) {
-         std::map<std::string, int> counts;
-         for (auto const &[component, axes] : componentAxes(doc, *combined)) {
-            for (std::string const &axis : axes) {
-               if (++counts[axis] == 2) {
-                  out[data.name].insert(axis);
-               }
-            }
-         }
-      }
-   }
-   return out;
-}
-
 std::map<std::string, std::set<std::string>> bookkeepingColumns(HS3Document const &doc)
 {
    std::map<std::string, std::set<std::string>> out;

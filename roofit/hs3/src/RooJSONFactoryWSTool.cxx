@@ -625,40 +625,6 @@ std::set<std::string> checkVariates(HS3Document const &doc)
    return bookkeepingColumns;
 }
 
-// Declare the bookkeeping columns of the exported document (see HS3::bookkeepingColumns()): the axes that several
-// components of a combined data set share, and whose variable in the workspace `ws` is used by nothing else, i.e. has
-// no clients and is in no set of a ModelConfig. RooAbsData::split() keeps such a column (e.g. an event number) in
-// every sub-data set.
-void declareBookkeepingColumns(HS3Document &doc, RooWorkspace const &ws)
-{
-   std::vector<RooArgSet const *> modelConfigSets;
-   for (TObject *obj : ws.allGenericObjects()) {
-      if (auto *mc = dynamic_cast<RooFit::ModelConfig *>(obj)) {
-         for (RooArgSet const *set : {mc->GetObservables(), mc->GetParametersOfInterest(), mc->GetNuisanceParameters(),
-                                      mc->GetGlobalObservables(), mc->GetConditionalObservables()}) {
-            if (set) {
-               modelConfigSets.push_back(set);
-            }
-         }
-      }
-   }
-   auto usedByNothing = [&](std::string const &name) {
-      RooAbsArg const *arg = ws.arg(name.c_str());
-      if (!arg || !arg->clients().empty()) {
-         return false;
-      }
-      return std::none_of(modelConfigSets.begin(), modelConfigSets.end(),
-                          [&](RooArgSet const *set) { return set->find(name.c_str()) != nullptr; });
-   };
-   for (auto const &[dataset, axes] : HS3::sharedAxes(doc)) {
-      for (std::string const &axis : axes) {
-         if (usedByNothing(axis)) {
-            doc.rooFit.bookkeepingColumns[dataset].push_back(axis);
-         }
-      }
-   }
-}
-
 // Export the string attributes and tags of `arg` into the ROOT-internal attributes.
 void exportAttributes(const RooAbsArg *arg, std::map<std::string, HS3::Attributes> &attributes)
 {
@@ -3136,6 +3102,34 @@ void RooJSONFactoryWSTool::exportCombinedData(RooAbsData const &data)
    if (simPdf) {
       indexCat = &simPdf->indexCat();
       parts = data.split(*simPdf, true);
+      // split() keeps a column that no component uses, e.g. an event number, in every sub-data set, which HS3 doesn't
+      // allow. It doesn't enter the likelihood, so it is removed, unless another object of the workspace uses its
+      // variable or no other column would remain to hold the entries (e.g. of a key without a component).
+      RooArgSet used;
+      simPdf->getObservables(data.get(), used);
+      RooArgSet unused;
+      for (RooAbsArg *column : *data.get()) {
+         RooAbsArg const *var = _workspace.arg(column->GetName());
+         if (!used.find(*column) && (!var || var->clients().empty())) {
+            unused.add(*column);
+         }
+      }
+      for (auto &part : parts) {
+         RooArgSet kept{*part->get()};
+         kept.remove(unused, /*silent=*/true, /*matchByNameOnly=*/true);
+         if (!kept.empty() && kept.size() < part->get()->size()) {
+            part = std::unique_ptr<RooAbsData>{part->reduce(kept)};
+         }
+      }
+      // A linked weighted RooDataSet lists its weight variable as a column, but the sub-data sets keep the weights.
+      if (auto const *dataSet = dynamic_cast<RooDataSet const *>(&data); dataSet && dataSet->weightVar()) {
+         unused.remove(*dataSet->weightVar(), /*silent=*/true, /*matchByNameOnly=*/true);
+      }
+      if (!unused.empty()) {
+         oocoutI(nullptr, IO) << "RooFitHS3: the columns " << unused.contentsString() << " of the data set '" << name
+                              << "' are used by no component of '" << simPdf->GetName() << "' and are not written"
+                              << std::endl;
+      }
    } else if (columns.size() == 1) {
       indexCat = columns.front();
       parts = data.split(*indexCat, true);
@@ -3918,7 +3912,6 @@ void RooJSONFactoryWSTool::exportAllObjects(JSONNode &n)
                               << std::endl;
       }
    }
-   declareBookkeepingColumns(doc, _workspace);
 
    // The document that RooFit writes has to pass the same checks as the ones that it reads. Until RooFit writes
    // documents that follow the current standard, problems are only reported.

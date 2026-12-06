@@ -550,7 +550,7 @@ struct RooFitInternal {
    /// data set of their observed values), by combined distribution. RooFit can read them back as constraint terms.
    std::map<std::string, std::vector<DistributionRef>> auxiliaryChannels;
    /// Axes that the components of a combined data set share, but that are no variate of any distribution, e.g. an
-   /// event number, by combined data set. They have no statistical meaning, and may be shared.
+   /// event number, by combined data set. RooFit 6.42 wrote them; they have no statistical meaning, and may be shared.
    std::map<std::string, std::vector<std::string>> bookkeepingColumns;
 };
 
@@ -781,9 +781,6 @@ std::set<std::string> variatesOf(HS3Document const &doc, Likelihood const &likel
 
 /// The variates of the distribution `distribution`, without the columns of a combined distribution.
 std::set<std::string> variatesOf(HS3Document const &doc, std::string const &distribution);
-
-/// The axes that several components of a combined data set have, by combined data set.
-std::map<std::string, std::set<std::string>> sharedAxes(HS3Document const &doc);
 
 /// The bookkeeping columns by combined data set: the declared ones (RooFitInternal::bookkeepingColumns), except for
 /// those that are a variate of a distribution after all. They are exempt from the requirement of distinct variates.
